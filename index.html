@@ -1714,7 +1714,13 @@ async function syncAllData(){
     db.list("ventas", "creado_en", false),
     db.list("notificaciones", "creado_en", false),
     db.list("campanas_marketing", "creado_en", false),
-    db.list("perfiles", "creado_en", true),
+    (async () => {
+      if (isSuperAdmin()){
+        const { data, error } = await sb.from("perfiles").select("*").or(`clinica_id.eq.${activeClinicaId()},rol.eq.${ROL_SUPER}`).order("creado_en", {ascending: true});
+        if (!error && data) return data;
+      }
+      return db.list("perfiles", "creado_en", true);
+    })(),
     db.list("registro_actividad", "creado_en", false),
     db.list("configuracion_clinica", "id", true)
   ]);
@@ -5146,6 +5152,7 @@ function viewUsuarios(){
           <div><label>Rol</label><select name="rol">
             <option value="${ROL_VET}">Veterinario / Recepción</option>
             <option value="${ROL_ADMIN}">Administrador de Clínica</option>
+            ${isSuperAdmin() ? `<option value="${ROL_SUPER}">Super Admin (Global)</option>` : ""}
           </select></div>
           <div class="full"><button class="btn pri" id="nu-btn"><i data-lucide="user-plus"></i> Crear Usuario</button></div>
         </form>
@@ -5166,7 +5173,7 @@ function viewUsuarios(){
               <td><span class="badge ${u.rol===ROL_SUPER?"b-err":u.rol===ROL_ADMIN?"b-info":"b-teal"}">${roleLabel}</span></td>
               <td><span class="badge ${u.activo?"b-ok":"b-err"}">${u.activo?"Activo":"Bloqueado"}</span></td>
               <td>
-                ${esYo ? `<span class="badge b-gray">Tu cuenta</span>` : `
+                ${esYo ? `<span class="badge b-gray">Tu cuenta</span>` : (!isSuperAdmin() && u.rol === ROL_SUPER) ? `<span class="badge b-gray">Protegido</span>` : `
                   <div class="fila">
                     <button class="btn sm" onclick="openEditUser('${u.id}')">Editar</button>
                     <button class="btn sm" onclick="toggleUserActive('${u.id}', ${!u.activo})">${u.activo?"Bloquear":"Activar"}</button>
@@ -5185,7 +5192,7 @@ function viewUsuarios(){
     e.preventDefault();
     $("nu-btn").disabled = true;
     const fd = new FormData(e.target);
-    const u = fd.get("usuario").trim();
+    const u = fd.get("usuario").trim().toLowerCase();
     const { error } = await sb.rpc("crear_usuario_admin", {
       p_usuario: u,
       p_password: fd.get("password"),
@@ -5213,11 +5220,11 @@ function openEditUser(id){
   $("e-u").value = u.usuario || "";
   $("e-n").value = u.nombre;
   const rSel = $("e-r");
-  rSel.innerHTML = u.rol === ROL_SUPER
-    ? `<option value="${ROL_SUPER}" selected>Super Admin</option>`
+  rSel.innerHTML = isSuperAdmin()
+    ? `<option value="${ROL_VET}">Veterinario / Recepción</option><option value="${ROL_ADMIN}">Administrador de Clínica</option><option value="${ROL_SUPER}">Super Admin (Global)</option>`
     : `<option value="${ROL_VET}">Veterinario / Recepción</option><option value="${ROL_ADMIN}">Administrador de Clínica</option>`;
   rSel.value = u.rol;
-  rSel.disabled = u.rol === ROL_SUPER;
+  rSel.disabled = (!isSuperAdmin() && u.rol === ROL_SUPER);
   $("e-p").value = "";
   refreshEditUserAvatar(u);
   $("dlg-editar").showModal();
@@ -5249,7 +5256,7 @@ $("e-x").onclick = () => $("dlg-editar").close();
 $("fe").addEventListener("submit", async e => {
   e.preventDefault();
   const { error } = await sb.rpc("editar_usuario_admin", {
-    p_id: editId, p_usuario: $("e-u").value.trim(),
+    p_id: editId, p_usuario: $("e-u").value.trim().toLowerCase(),
     p_nombre: $("e-n").value.trim(), p_rol: $("e-r").value, p_password: $("e-p").value || null
   });
   if (error) return toast(error.message.includes("duplicate") ? "Ese usuario ya existe." : error.message, true);
@@ -5258,14 +5265,15 @@ $("fe").addEventListener("submit", async e => {
   await syncAllData(); renderSaas(); toast("Usuario actualizado.");
 });
 async function toggleUserActive(id, activo){
-  await sb.from("perfiles").update({activo}).eq("id", id);
+  const { error } = await sb.from("perfiles").update({activo}).eq("id", id);
+  if (error) return toast(error.message || "No tienes permisos para cambiar el estado.", true);
   log(activo ? "Activó usuario" : "Bloqueó usuario", "perfiles", id);
   await syncAllData(); renderSaas(); toast("Estado actualizado.");
 }
 async function deleteUser(id){
   if (!confirm("¿Eliminar este usuario definitivamente?")) return;
   const { error } = await sb.rpc("eliminar_usuario_admin", {p_id: id});
-  if (error) return toast("Error al eliminar usuario.", true);
+  if (error) return toast(error.message || "Error al eliminar usuario.", true);
   log("Eliminó usuario", "perfiles", id);
   await syncAllData(); renderSaas(); toast("Usuario eliminado.");
 }
