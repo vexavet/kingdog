@@ -1502,7 +1502,6 @@ const db = {
     const { data, error } = await q;
     if (error){
       if (isMissingTableErr(error)){ missingTables.add(table); return localStore.get(table); }
-      // Si la tabla aún no tiene columna clinica_id, reintentar sin filtro
       if (/clinica_id/i.test(error.message || "")){
         let q2 = sb.from(table).select("*");
         if (orderCol) q2 = q2.order(orderCol, {ascending: asc});
@@ -1651,15 +1650,13 @@ async function loadPublicBranding(){
 }
 
 async function syncAllData(){
-  // Cargar clínicas disponibles primero
-  const clinicas = await db.list("clinicas", "creado_en", true);
+  const clinicas = await db.list("clinicas", "created_at", true);
   state.clinicas = clinicas;
 
   if (!state.activeClinicaId){
     state.activeClinicaId = perfil?.clinica_id || clinicas[0]?.id || DEFAULT_CLINICA_ID;
   }
 
-  // Sincronizar configuración de la clínica activa
   const activeClin = clinicas.find(c => String(c.id) === String(activeClinicaId()));
   if (activeClin){
     state.config = {
@@ -2329,6 +2326,28 @@ async function switchTenantClinica(clinicaId){
   toast(`Cambiado a: ${state.config.nombre_clinica}`);
 }
 
+async function deleteClinica(id, nombre) {
+  if (String(id) === "11111111-1111-1111-1111-111111111111") {
+    alert("No puedes eliminar la clínica principal del sistema.");
+    return;
+  }
+  if (!confirm(`¿Seguro que deseas eliminar permanentemente la clínica "${nombre}"? Esta acción no se puede deshacer.`)) {
+    return;
+  }
+  try {
+    await db.remove("clinicas", id);
+    if (String(activeClinicaId()) === String(id)) {
+      await switchTenantClinica("11111111-1111-1111-1111-111111111111");
+    } else {
+      await syncAllData();
+      render();
+    }
+  } catch (err) {
+    console.error("Error al eliminar clínica:", err);
+    alert("No se pudo eliminar la clínica. Verifica que no tenga pacientes o registros vinculados.");
+  }
+}
+
 function renderSaas(){
   document.body.className = "saas-mode";
   applyCustomAppearance();
@@ -2582,6 +2601,7 @@ function viewSuperAdmin(){
                   <div class="fila">
                     <button class="btn sm pri" onclick="switchTenantClinica('${c.id}');navTo('dashboard')">Entrar</button>
                     <button class="btn sm" onclick="openClinicaModal('${c.id}')">Plan / Editar</button>
+                    <button class="btn sm" style="background:#dc2626;color:#fff;border-color:#dc2626" onclick="deleteClinica('${c.id}', '${esc(c.nombre)}')" ${String(c.id) === "11111111-1111-1111-1111-111111111111" ? "disabled title='Clínica principal protegida'" : ""}>Eliminar</button>
                   </div>
                 </td>
               </tr>
@@ -3982,18 +4002,15 @@ function openAplicarProcModal(){
         <div>
           <label>Paciente *</label>
           <select name="mascota_id" required>
-            ${state.mascotas.map(m => `<option value="${m.id}">${esc(m.nombre)}</option>`).join("")}
+            ${state.mascotas.map(m => `<option value="${m.id}">${esc(m.nombre)} (${esc(m.duenio_nombre||"")})</option>`).join("")}
           </select>
         </div>
         <div><label>Fecha *</label><input type="date" name="fecha" value="${hoy()}" required></div>
-        <div>
-          <label>Servicio del Catálogo</label>
-          <select id="ap-cat" name="procedimiento_id">
-            <option value="">Personalizado…</option>
-            ${state.procedimientos.map(p => `<option value="${p.id}" data-nom="${esc(p.nombre)}" data-pr="${p.precio}">${esc(p.nombre)} (${money(p.precio)})</option>`).join("")}
-          </select>
+        <div class="full">
+          <label>Procedimiento *</label>
+          <input name="nombre_procedimiento" id="ap-name" list="dl-procs" required placeholder="Selecciona del catálogo o escribe uno nuevo">
+          <datalist id="dl-procs">${state.procedimientos.map(p => `<option value="${esc(p.nombre)}" data-price="${p.precio}">`).join("")}</datalist>
         </div>
-        <div><label>Nombre del Procedimiento *</label><input name="nombre_procedimiento" id="ap-nom" required></div>
         <div><label>Costo (${state.config.moneda})</label><input type="number" step="0.01" name="costo" id="ap-cost" value="0"></div>
         <div><label>Veterinario</label><input name="veterinario" value="${esc(perfil.nombre)}"></div>
         <div class="full"><label>Observaciones</label><textarea name="observaciones"></textarea></div>
@@ -4001,21 +4018,17 @@ function openAplicarProcModal(){
     `,
     footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-aproc" class="btn pri">Registrar</button>`
   });
-  $("ap-cat").onchange = e => {
-    const opt = e.target.selectedOptions[0];
-    if (opt && opt.dataset.nom){
-      $("ap-nom").value = opt.dataset.nom;
-      $("ap-cost").value = opt.dataset.pr;
-    }
+  $("ap-name").onchange = e => {
+    const found = state.procedimientos.find(p => p.nombre.toLowerCase() === e.target.value.trim().toLowerCase());
+    if (found) $("ap-cost").value = found.precio;
   };
   $("f-aproc").onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
     await db.insert("procedimientos_mascota", {
       mascota_id: fd.get("mascota_id"),
-      procedimiento_id: fd.get("procedimiento_id") || null,
-      nombre_procedimiento: fd.get("nombre_procedimiento").trim(),
       fecha: fd.get("fecha"),
+      nombre_procedimiento: fd.get("nombre_procedimiento").trim(),
       costo: Number(fd.get("costo") || 0),
       veterinario: fd.get("veterinario").trim(),
       estado: "Completado",
@@ -4029,76 +4042,74 @@ async function delProcCat(id){ if (confirm("¿Eliminar servicio?")){ await db.re
 /* ============ 7. HOSPITALIZACIÓN Y KARDEX ============ */
 function viewHospitalizacion(){
   const petById = new Map(state.mascotas.map(m => [m.id, m]));
+  const activos = state.hospitalizaciones.filter(h => h.estado !== "Alta médica");
+  const altas = state.hospitalizaciones.filter(h => h.estado === "Alta médica");
+
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Hospitalización, Internamiento y Kardex</h1><p class="page-sub">Monitoreo de pacientes internados, jaulas, signos vitales y medicación horaria</p></div>
+      <div><h1 class="page-title">Hospitalización y Kardex Clínico</h1><p class="page-sub">Control de pacientes internados, jaulas, signos vitales y administración de tratamientos</p></div>
       <button class="btn pri" onclick="openHospModal()"><i data-lucide="plus"></i> Nuevo Ingreso Hospitalario</button>
     </div>
 
-    <div class="grid-2">
-      ${state.hospitalizaciones.map(h => {
-        const m = petById.get(h.mascota_id);
-        const kList = state.kardex.filter(k => k.hospitalizacion_id === h.id);
-        const isAlta = h.estado === "Alta médica";
-        return `
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <strong>${esc(m?.nombre || "Paciente")}</strong> · <span style="font-size:.82rem;color:#64748b">Jaula/Box: <strong>${esc(h.jaula || "General")}</strong></span>
-              </div>
-              <span class="badge ${isAlta ? "b-ok" : "b-err"}">${esc(h.estado)}</span>
-            </div>
-            <div class="card-body">
-              <p style="margin:0 0 6px"><strong>Motivo:</strong> ${esc(h.motivo_ingreso)}</p>
-              <p style="margin:0 0 6px;font-size:.85rem;color:#475569"><strong>Diagnóstico:</strong> ${esc(h.diagnostico || "En evaluación")} · <strong>Vet:</strong> ${esc(h.veterinario || "—")}</p>
-              <p style="margin:0 0 12px;font-size:.8rem;color:#64748b">Ingreso: ${fechaHora(h.fecha_ingreso)} ${h.fecha_alta ? `· Alta: ${fechaHora(h.fecha_alta)}` : ""}</p>
-
-              <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:10px;margin-bottom:12px">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                  <strong style="font-size:.82rem">Kardex / Evolución (${kList.length})</strong>
-                  ${!isAlta ? `<button class="btn sm pri" onclick="openKardexModal('${h.id}')">+ Nota Kardex</button>` : ""}
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-head"><span class="card-title">Pacientes Actualmente Internados (${activos.length})</span></div>
+      <div class="tbl-wrap"><table class="saas-tbl">
+        <thead><tr><th>Paciente</th><th>Jaula / Box</th><th>Ingreso</th><th>Motivo / Diagnóstico</th><th>Estado</th><th>Acciones</th></tr></thead>
+        <tbody>
+          ${activos.map(h => {
+            const m = petById.get(h.mascota_id);
+            return `<tr>
+              <td><strong>${esc(m?.nombre || "Paciente")}</strong><div style="font-size:.76rem;color:#64748b">${esc(m?.duenio_nombre || "")}</div></td>
+              <td><span class="badge b-info">${esc(h.jaula || "Box 1")}</span></td>
+              <td>${fechaHora(h.fecha_ingreso)}</td>
+              <td>${esc(h.motivo)}</td>
+              <td><span class="badge ${h.estado==="Crítico"?"b-err":h.estado==="Observación"?"b-warn":"b-ok"}">${esc(h.estado)}</span></td>
+              <td>
+                <div class="fila">
+                  <button class="btn sm pri" onclick="openKardexModal('${h.id}')">Kardex / Evolución</button>
+                  <button class="btn sm" onclick="darAltaHosp('${h.id}')">Dar Alta</button>
                 </div>
-                <div style="max-height:150px;overflow-y:auto;display:grid;gap:6px">
-                  ${kList.map(k => `
-                    <div style="font-size:.8rem;background:#fff;padding:6px 8px;border-radius:6px;border:1px solid #f1f5f9">
-                      <div style="display:flex;justify-content:space-between;color:#64748b;font-size:.73rem">
-                        <span>${fechaHora(k.creado_en)} · ${esc(k.registrado_por || "")}</span>
-                        <span>T: ${k.temperatura||"—"}°C · FC: ${k.fc||"—"} · FR: ${k.fr||"—"}</span>
-                      </div>
-                      ${k.medicacion_administrada ? `<div><strong>Medicación:</strong> ${esc(k.medicacion_administrada)}</div>` : ""}
-                      <div>${esc(k.evolucion || "")}</div>
-                    </div>
-                  `).join("") || `<div style="font-size:.8rem;color:#64748b">Sin registros en el kardex todavía.</div>`}
-                </div>
-              </div>
+              </td>
+            </tr>`;
+          }).join("") || `<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748b">No hay pacientes hospitalizados en este momento.</td></tr>`}
+        </tbody>
+      </table></div>
+    </div>
 
-              <div class="fila" style="justify-content:flex-end">
-                ${!isAlta ? `<button class="btn sm verde" onclick="darAltaHosp('${h.id}')"><i data-lucide="check-circle"></i> Dar Alta Médica</button>` : ""}
-                ${isAdmin() ? `<button class="btn sm pel" onclick="delHosp('${h.id}')">Eliminar</button>` : ""}
-              </div>
-            </div>
-          </div>
-        `;
-      }).join("") || `<div class="card full"><div class="card-body" style="text-align:center;color:#64748b;padding:32px">No hay pacientes hospitalizados registrados.</div></div>`}
+    <div class="card">
+      <div class="card-head"><span class="card-title">Historial de Altas Médicas (${altas.length})</span></div>
+      <div class="tbl-wrap"><table class="saas-tbl">
+        <thead><tr><th>Paciente</th><th>Ingreso</th><th>Egreso</th><th>Motivo</th><th>Resumen</th></tr></thead>
+        <tbody>
+          ${altas.slice(0,15).map(h => `<tr>
+            <td><strong>${esc(petById.get(h.mascota_id)?.nombre || "Paciente")}</strong></td>
+            <td>${fecha(h.fecha_ingreso)}</td>
+            <td>${fecha(h.fecha_egreso)}</td>
+            <td>${esc(h.motivo)}</td>
+            <td>${esc(h.observaciones || "—")}</td>
+          </tr>`).join("") || `<tr><td colspan="5" style="color:#64748b">Sin registros de egresos anteriores.</td></tr>`}
+        </tbody>
+      </table></div>
     </div>
   `;
 }
 
 function openHospModal(){
   openModal({
-    title: "Ingreso a Hospitalización",
+    title: "Registrar Ingreso a Hospitalización",
     bodyHTML: `
       <form id="f-hosp" class="form-grid">
         <div>
           <label>Paciente *</label>
-          <select name="mascota_id" required>${state.mascotas.map(m => `<option value="${m.id}">${esc(m.nombre)} (${esc(m.duenio_nombre||"")})</option>`).join("")}</select>
+          <select name="mascota_id" required>
+            ${state.mascotas.map(m => `<option value="${m.id}">${esc(m.nombre)} (${esc(m.duenio_nombre||"")})</option>`).join("")}
+          </select>
         </div>
-        <div><label>Jaula / Box / Canil</label><input name="jaula" placeholder="Ej. Box 2, UCI-1"></div>
-        <div class="full"><label>Motivo de Ingreso *</label><input name="motivo_ingreso" required></div>
-        <div class="full"><label>Diagnóstico Presuntivo</label><input name="diagnostico"></div>
-        <div><label>Estado Clínico</label><select name="estado"><option>Internado</option><option>En observación</option><option>Cuidados intensivos</option></select></div>
-        <div><label>Veterinario Responsable</label><input name="veterinario" value="${esc(perfil.nombre)}"></div>
-        <div class="full"><label>Plan de Monitoreo / Indicaciones</label><textarea name="notas"></textarea></div>
+        <div><label>Jaula / Box Asignado</label><input name="jaula" value="Box 1"></div>
+        <div><label>Estado Clínico</label><select name="estado"><option>Estable</option><option>Observación</option><option>Crítico</option></select></div>
+        <div><label>Veterinario Tratante</label><input name="veterinario" value="${esc(perfil.nombre)}"></div>
+        <div class="full"><label>Motivo / Diagnóstico de Ingreso *</label><input name="motivo" required></div>
+        <div class="full"><label>Plan Terapéutico / Indicaciones</label><textarea name="observaciones"></textarea></div>
       </form>
     `,
     footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-hosp" class="btn pri">Ingresar Paciente</button>`
@@ -4108,147 +4119,161 @@ function openHospModal(){
     const fd = new FormData(e.target);
     await db.insert("hospitalizaciones", {
       mascota_id: fd.get("mascota_id"),
-      jaula: fd.get("jaula").trim() || "General",
-      motivo_ingreso: fd.get("motivo_ingreso").trim(),
-      diagnostico: fd.get("diagnostico").trim() || null,
+      jaula: fd.get("jaula").trim(),
       estado: fd.get("estado"),
       veterinario: fd.get("veterinario").trim(),
-      notas: fd.get("notas").trim() || null
+      motivo: fd.get("motivo").trim(),
+      observaciones: fd.get("observaciones").trim() || null,
+      fecha_ingreso: new Date().toISOString()
     });
+    log("Ingresó paciente a hospitalización", "hospitalizaciones", fd.get("motivo"));
     closeModal(); await syncAllData(); renderSaas(); toast("Paciente ingresado a hospitalización.");
   };
 }
 
 function openKardexModal(hospId){
+  const h = state.hospitalizaciones.find(x => String(x.id) === String(hospId));
+  if (!h) return;
+  const m = state.mascotas.find(x => x.id === h.mascota_id);
+  const logs = state.kardex.filter(k => String(k.hospitalizacion_id) === String(hospId));
+
   openModal({
-    title: "Agregar Evolución al Kardex",
+    title: `Kardex Hospitalario · ${m?.nombre || "Paciente"} (${h.jaula || "Box"})`,
+    size: "wide",
     bodyHTML: `
-      <form id="f-kardex" class="form-grid">
-        <div><label>Temperatura (°C)</label><input name="temperatura" placeholder="38.4"></div>
-        <div><label>Frec. Cardíaca (lpm)</label><input name="fc" placeholder="110"></div>
-        <div><label>Frec. Respiratoria (rpm)</label><input name="fr" placeholder="24"></div>
-        <div><label>Registrado por</label><input name="registrado_por" value="${esc(perfil.nombre)}"></div>
-        <div class="full"><label>Medicación / Fluidoterapia Administrada</label><input name="medicacion_administrada" placeholder="Ej. Meloxicam 0.2 mg/kg IV, Ringer Lactato 20 ml/h"></div>
-        <div class="full"><label>Nota de Evolución *</label><textarea name="evolucion" required placeholder="Estado de ánimo, apetito, micción, deposiciones…"></textarea></div>
+      <form id="f-kardex" class="form-grid" style="background:#f8fafc;padding:12px;border-radius:10px;border:1px solid #e2e8f0;margin-bottom:16px">
+        <div><label>Temperatura (°C)</label><input type="number" step="0.1" name="temperatura" placeholder="38.5"></div>
+        <div><label>FC / FR</label><input name="signos" placeholder="FC 110 · FR 24"></div>
+        <div class="full"><label>Medicación / Fluidoterapia Administrada</label><input name="medicacion_aplicada" placeholder="Ej. Ringer Lactato 20ml/h, Meloxicam 0.1mg/kg"></div>
+        <div class="full"><label>Nota de Evolución *</label><input name="evolucion" required placeholder="Apetito, micción, estado de alerta…"></div>
+        <div class="full" style="text-align:right"><button class="btn sm pri">+ Registrar Ronda</button></div>
       </form>
-    `,
-    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-kardex" class="btn pri">Guardar Nota</button>`
+      <div class="tbl-wrap"><table class="saas-tbl">
+        <thead><tr><th>Hora</th><th>Signos</th><th>Medicación</th><th>Evolución</th><th>Responsable</th></tr></thead>
+        <tbody>
+          ${logs.map(k => `<tr>
+            <td style="font-size:.78rem">${fechaHora(k.creado_en)}</td>
+            <td>${k.temperatura ? k.temperatura + "°C · " : ""}${esc(k.signos || "—")}</td>
+            <td>${esc(k.medicacion_aplicada || "—")}</td>
+            <td>${esc(k.evolucion)}</td>
+            <td style="font-size:.78rem">${esc(k.responsable || "—")}</td>
+          </tr>`).join("") || `<tr><td colspan="5" style="text-align:center;color:#64748b">Sin registros en el Kardex aún.</td></tr>`}
+        </tbody>
+      </table></div>
+    `
   });
   $("f-kardex").onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
     await db.insert("kardex_hospitalizacion", {
       hospitalizacion_id: hospId,
-      temperatura: fd.get("temperatura").trim() || null,
-      fc: fd.get("fc").trim() || null,
-      fr: fd.get("fr").trim() || null,
-      medicacion_administrada: fd.get("medicacion_administrada").trim() || null,
+      temperatura: fd.get("temperatura") ? Number(fd.get("temperatura")) : null,
+      signos: fd.get("signos").trim() || null,
+      medicacion_aplicada: fd.get("medicacion_aplicada").trim() || null,
       evolucion: fd.get("evolucion").trim(),
-      registrado_por: fd.get("registrado_por").trim()
+      responsable: perfil.nombre
     });
-    closeModal(); await syncAllData(); renderSaas(); toast("Kardex actualizado.");
+    await syncAllData(); openKardexModal(hospId); toast("Ronda registrada en Kardex.");
   };
 }
 
 async function darAltaHosp(id){
-  if (!confirm("¿Confirmar alta médica del paciente?")) return;
-  await db.update("hospitalizaciones", id, {estado: "Alta médica", fecha_alta: new Date().toISOString()});
+  if (!confirm("¿Confirmar alta médica y egreso del paciente?")) return;
+  await db.update("hospitalizaciones", id, { estado: "Alta médica", fecha_egreso: new Date().toISOString() });
   await syncAllData(); renderSaas(); toast("Alta médica registrada.");
 }
-async function delHosp(id){ if (confirm("¿Eliminar registro de hospitalización?")){ await db.remove("hospitalizaciones", id); await syncAllData(); renderSaas(); } }
 
-/* ============ 7B. SOLICITUDES Y TAREAS PENDIENTES ============ */
+/* ============ 8. SOLICITUDES Y TAREAS ============ */
 function viewSolicitudes(){
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Solicitudes, Interconsultas y Tareas</h1><p class="page-sub">Seguimiento post-operatorio, llamadas de control y tareas internas del equipo</p></div>
-      <button class="btn pri" onclick="openSolicitudModal()"><i data-lucide="plus"></i> Nueva Solicitud / Tarea</button>
+      <div><h1 class="page-title">Solicitudes, Órdenes y Tareas Internas</h1><p class="page-sub">Seguimiento de llamadas a clientes, resultados pendientes de laboratorio y tareas del equipo</p></div>
+      <button class="btn pri" onclick="openTareaModal()"><i data-lucide="plus"></i> Nueva Tarea / Solicitud</button>
     </div>
 
     <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
-      <thead><tr><th>Paciente</th><th>Tipo</th><th>Tarea / Solicitud</th><th>Prioridad</th><th>Fecha Límite</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <thead><tr><th>Tarea / Solicitud</th><th>Paciente / Cliente</th><th>Responsable</th><th>Prioridad</th><th>Vencimiento</th><th>Estado</th><th>Acciones</th></tr></thead>
       <tbody>
         ${state.solicitudes.map(s => `<tr>
-          <td><strong>${esc(s.mascota_nombre || "General")}</strong></td>
-          <td><span class="badge b-info">${esc(s.tipo)}</span></td>
-          <td><strong>${esc(s.titulo)}</strong>${s.detalle?`<div style="font-size:.77rem;color:#64748b">${esc(s.detalle)}</div>`:""}</td>
+          <td><strong>${esc(s.titulo)}</strong>${s.descripcion?`<div style="font-size:.76rem;color:#64748b">${esc(s.descripcion)}</div>`:""}</td>
+          <td>${esc(s.mascota_nombre || "—")}</td>
+          <td>${esc(s.responsable || "—")}</td>
           <td><span class="badge ${s.prioridad==="Alta"?"b-err":s.prioridad==="Media"?"b-warn":"b-gray"}">${esc(s.prioridad)}</span></td>
           <td>${fecha(s.fecha_limite)}</td>
-          <td><span class="badge ${s.estado==="Completada"?"b-ok":"b-warn"}">${esc(s.estado)}</span></td>
+          <td><span class="badge ${s.estado==="Completada"?"b-ok":"b-info"}">${esc(s.estado)}</span></td>
           <td>
             <div class="fila">
-              ${s.estado!=="Completada" ? `<button class="btn sm verde" onclick="completarSolicitud('${s.id}')">Completar</button>` : ""}
-              <button class="btn sm pel" onclick="delSolicitud('${s.id}')">Quitar</button>
+              ${s.estado!=="Completada" ? `<button class="btn sm pri" onclick="completarTarea('${s.id}')">Completar</button>` : ""}
+              <button class="btn sm pel" onclick="delTarea('${s.id}')">Quitar</button>
             </div>
           </td>
-        </tr>`).join("") || `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">Sin solicitudes o tareas pendientes.</td></tr>`}
+        </tr>`).join("") || `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">No hay tareas pendientes.</td></tr>`}
       </tbody>
     </table></div></div>
   `;
 }
 
-function openSolicitudModal(){
+function openTareaModal(){
   openModal({
-    title: "Nueva Solicitud / Tarea Clínica",
+    title: "Nueva Solicitud o Tarea Interna",
     bodyHTML: `
-      <form id="f-sol" class="form-grid">
-        <div>
-          <label>Paciente Asociado (opcional)</label>
-          <select name="mascota_id">
-            <option value="">Tarea General de Clínica</option>
-            ${state.mascotas.map(m => `<option value="${m.id}">${esc(m.nombre)}</option>`).join("")}
-          </select>
-        </div>
-        <div><label>Tipo</label><select name="tipo"><option>Seguimiento Post-Op</option><option>Llamada de Control</option><option>Resultado Laboratorio</option><option>Interconsulta</option><option>Administrativo</option></select></div>
-        <div class="full"><label>Título *</label><input name="titulo" required placeholder="Ej. Llamar para revisar evolución tras cirugía"></div>
-        <div><label>Prioridad</label><select name="prioridad"><option>Alta</option><option selected>Media</option><option>Baja</option></select></div>
+      <form id="f-tarea" class="form-grid">
+        <div class="full"><label>Título de la Tarea *</label><input name="titulo" required placeholder="Ej. Llamar por resultado de hemograma, confirmar cirugía…"></div>
+        <div><label>Paciente / Cliente relacionado</label><input name="mascota_nombre" list="dl-petnames"><datalist id="dl-petnames">${state.mascotas.map(m => `<option value="${esc(m.nombre)} (${esc(m.duenio_nombre||"")})">`).join("")}</datalist></div>
+        <div><label>Responsable</label><input name="responsable" value="${esc(perfil.nombre)}" list="dl-vets2"><datalist id="dl-vets2">${state.perfiles.map(p => `<option value="${esc(p.nombre)}">`).join("")}</datalist></div>
+        <div><label>Prioridad</label><select name="prioridad"><option>Media</option><option>Alta</option><option>Baja</option></select></div>
         <div><label>Fecha Límite</label><input type="date" name="fecha_limite" value="${hoy()}"></div>
-        <div class="full"><label>Detalle</label><textarea name="detalle"></textarea></div>
+        <div class="full"><label>Detalles</label><textarea name="descripcion"></textarea></div>
       </form>
     `,
-    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-sol" class="btn pri">Crear Tarea</button>`
+    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-tarea" class="btn pri">Crear Tarea</button>`
   });
-  $("f-sol").onsubmit = async e => {
+  $("f-tarea").onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const pet = state.mascotas.find(m => m.id === fd.get("mascota_id"));
     await db.insert("solicitudes_tareas", {
-      mascota_id: fd.get("mascota_id") || null,
-      mascota_nombre: pet ? pet.nombre : "General",
-      tipo: fd.get("tipo"),
       titulo: fd.get("titulo").trim(),
+      mascota_nombre: fd.get("mascota_nombre").trim() || null,
+      responsable: fd.get("responsable").trim(),
       prioridad: fd.get("prioridad"),
-      fecha_limite: fd.get("fecha_limite") || hoy(),
-      detalle: fd.get("detalle").trim() || null,
+      fecha_limite: fd.get("fecha_limite") || null,
+      descripcion: fd.get("descripcion").trim() || null,
       estado: "Pendiente"
     });
-    closeModal(); await syncAllData(); renderSaas(); toast("Solicitud creada.");
+    closeModal(); await syncAllData(); renderSaas(); toast("Tarea registrada.");
   };
 }
-async function completarSolicitud(id){ await db.update("solicitudes_tareas", id, { estado: "Completada" }); await syncAllData(); renderSaas(); toast("Tarea completada."); }
-async function delSolicitud(id){ if (confirm("¿Eliminar tarea?")){ await db.remove("solicitudes_tareas", id); await syncAllData(); renderSaas(); } }
+async function completarTarea(id){ await db.update("solicitudes_tareas", id, { estado: "Completada" }); await syncAllData(); renderSaas(); toast("Tarea completada."); }
+async function delTarea(id){ await db.remove("solicitudes_tareas", id); await syncAllData(); renderSaas(); }
 
-/* ============ 7C. PLANES DE SALUD Y MEMBRESÍAS ============ */
+/* ============ 9. PLANES DE SALUD PREVENTIVA ============ */
 function viewPlanesSalud(){
+  const petById = new Map(state.mascotas.map(m => [m.id, m]));
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Planes de Salud y Medicina Preventiva</h1><p class="page-sub">Membresías anuales, paquetes de vacunación y control preventivo por mascota</p></div>
+      <div><h1 class="page-title">Planes de Salud y Membresías</h1><p class="page-sub">Paquetes preventivos anuales, control de consultas incluidas y renovaciones</p></div>
       <button class="btn pri" onclick="openPlanModal()"><i data-lucide="plus"></i> Afiliar Mascota a Plan</button>
     </div>
 
     <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
-      <thead><tr><th>Paciente</th><th>Propietario</th><th>Plan Contratado</th><th>Valor</th><th>Vigencia</th><th>Estado</th><th>Acciones</th></tr></thead>
+      <thead><tr><th>Paciente</th><th>Plan Contratado</th><th>Consultas</th><th>Vigencia</th><th>Valor</th><th>Estado</th><th>Acciones</th></tr></thead>
       <tbody>
         ${state.planesAfiliados.map(p => {
-          const vencido = p.fecha_vencimiento && p.fecha_vencimiento < hoy();
+          const m = petById.get(p.mascota_id);
+          const venc = p.fecha_vencimiento && p.fecha_vencimiento < hoy();
           return `<tr>
-            <td><strong>${esc(p.mascota_nombre)}</strong></td>
-            <td>${esc(p.propietario_nombre || "—")}</td>
-            <td><span class="badge b-teal">${esc(p.plan_nombre)}</span></td>
-            <td><strong>${money(p.valor)}</strong></td>
+            <td><strong>${esc(m?.nombre || "Paciente")}</strong><div style="font-size:.76rem;color:#64748b">${esc(m?.duenio_nombre || "")}</div></td>
+            <td><strong>${esc(p.nombre_plan)}</strong></td>
+            <td>${p.consultas_usadas || 0} / ${p.consultas_incluidas || 4} usadas</td>
             <td>${fecha(p.fecha_inicio)} → ${fecha(p.fecha_vencimiento)}</td>
-            <td><span class="badge ${vencido?"b-err":"b-ok"}">${vencido?"Vencido":esc(p.estado)}</span></td>
-            <td><button class="btn sm pel" onclick="delPlan('${p.id}')">Quitar</button></td>
+            <td><strong>${money(p.precio)}</strong></td>
+            <td><span class="badge ${venc?"b-err":"b-ok"}">${venc?"Vencido":esc(p.estado)}</span></td>
+            <td>
+              <div class="fila">
+                <button class="btn sm" onclick="usarConsultaPlan('${p.id}')">+1 Consulta</button>
+                <button class="btn sm pel" onclick="delPlan('${p.id}')">Quitar</button>
+              </div>
+            </td>
           </tr>`;
         }).join("") || `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">Aún no hay mascotas afiliadas a planes de salud.</td></tr>`}
       </tbody>
@@ -4257,27 +4282,22 @@ function viewPlanesSalud(){
 }
 
 function openPlanModal(){
+  const nextYear = new Date(Date.now() + 365*86400000).toISOString().slice(0,10);
   openModal({
     title: "Afiliar Mascota a Plan de Salud",
     bodyHTML: `
       <form id="f-plan" class="form-grid">
         <div>
-          <label>Mascota *</label>
+          <label>Paciente *</label>
           <select name="mascota_id" required>
             ${state.mascotas.map(m => `<option value="${m.id}">${esc(m.nombre)} (${esc(m.duenio_nombre||"")})</option>`).join("")}
           </select>
         </div>
-        <div>
-          <label>Plan de Salud *</label>
-          <select name="plan_nombre">
-            <option>Plan Cachorro / Gatito Integral</option>
-            <option>Plan Adulto Preventivo Anual</option>
-            <option>Plan Senior Bienestar Plus</option>
-            <option>Plan Desparasitación + Vacunas</option>
-          </select>
-        </div>
-        <div><label>Valor (${state.config.moneda}) *</label><input type="number" step="0.01" name="valor" value="120.00" required></div>
-        <div><label>Fecha Vencimiento *</label><input type="date" name="fecha_vencimiento" value="${new Date(Date.now()+365*86400000).toISOString().slice(0,10)}" required></div>
+        <div><label>Nombre del Plan *</label><select name="nombre_plan"><option>Plan Cachorro Integral</option><option>Plan Adulto Preventivo</option><option>Plan Senior Gold</option><option>Plan Felino Bienestar</option></select></div>
+        <div><label>Consultas Incluidas</label><input type="number" name="consultas_incluidas" value="6"></div>
+        <div><label>Valor del Plan (${state.config.moneda})</label><input type="number" step="0.01" name="precio" value="120.00"></div>
+        <div><label>Fecha Inicio</label><input type="date" name="fecha_inicio" value="${hoy()}"></div>
+        <div><label>Fecha Vencimiento</label><input type="date" name="fecha_vencimiento" value="${nextYear}"></div>
       </form>
     `,
     footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-plan" class="btn pri">Activar Plan</button>`
@@ -4285,70 +4305,108 @@ function openPlanModal(){
   $("f-plan").onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const pet = state.mascotas.find(m => m.id === fd.get("mascota_id"));
     await db.insert("planes_afiliados", {
-      mascota_id: pet?.id || null,
-      mascota_nombre: pet?.nombre || "Paciente",
-      propietario_nombre: pet?.duenio_nombre || "",
-      plan_nombre: fd.get("plan_nombre"),
-      valor: Number(fd.get("valor") || 0),
-      fecha_inicio: hoy(),
+      mascota_id: fd.get("mascota_id"),
+      nombre_plan: fd.get("nombre_plan"),
+      consultas_incluidas: Number(fd.get("consultas_incluidas") || 4),
+      consultas_usadas: 0,
+      precio: Number(fd.get("precio") || 0),
+      fecha_inicio: fd.get("fecha_inicio"),
       fecha_vencimiento: fd.get("fecha_vencimiento"),
       estado: "Vigente"
     });
     closeModal(); await syncAllData(); renderSaas(); toast("Plan de salud activado.");
   };
 }
+async function usarConsultaPlan(id){
+  const p = state.planesAfiliados.find(x => String(x.id) === String(id));
+  if (!p) return;
+  await db.update("planes_afiliados", id, { consultas_usadas: Number(p.consultas_usadas || 0) + 1 });
+  await syncAllData(); renderSaas(); toast("Consulta descontada del plan.");
+}
 async function delPlan(id){ if (confirm("¿Eliminar afiliación?")){ await db.remove("planes_afiliados", id); await syncAllData(); renderSaas(); } }
 
-/* ============ 8. PUNTO DE VENTA (POS) ============ */
-let posSearch = "", posDiscount = 0;
+/* ============ 10. PUNTO DE VENTA (POS) ============ */
+let posSearch = "", posCat = "";
+function addToCart(item){
+  const existing = state.cart.find(c => c.key === item.key);
+  if (existing){
+    if (item.maxStock != null && existing.cantidad + 1 > item.maxStock){
+      return toast("Stock insuficiente en inventario.", true);
+    }
+    existing.cantidad += 1;
+  } else {
+    if (item.maxStock != null && item.maxStock <= 0){
+      return toast("Producto agotado.", true);
+    }
+    state.cart.push({ ...item, cantidad: 1 });
+  }
+  viewPOS();
+}
+
 function viewPOS(){
   const q = posSearch.trim().toLowerCase();
   const catalog = [
-    ...state.productos.map(p => ({ tipo: "producto", id: p.id, nombre: p.nombre, sub: `Stock: ${p.existencias}`, precio: Number(p.precio_venta || 0), stock: Number(p.existencias || 0) })),
-    ...state.procedimientos.map(s => ({ tipo: "servicio", id: s.id, nombre: s.nombre, sub: s.categoria, precio: Number(s.precio || 0), stock: 9999 }))
-  ].filter(it => it.nombre.toLowerCase().includes(q));
+    ...state.productos.map(p => ({
+      key: "prod-" + p.id, id: p.id, kind: "producto",
+      nombre: p.nombre, categoria: p.categoria || "Producto",
+      precio: Number(p.precio_venta || 0), maxStock: Number(p.existencias || 0)
+    })),
+    ...state.procedimientos.map(s => ({
+      key: "serv-" + s.id, id: s.id, kind: "servicio",
+      nombre: s.nombre, categoria: s.categoria || "Servicio Clínico",
+      precio: Number(s.precio || 0), maxStock: null
+    }))
+  ].filter(it => (!posCat || it.categoria === posCat) && it.nombre.toLowerCase().includes(q));
 
-  const subtotal = state.cart.reduce((s, it) => s + it.precio * it.cantidad, 0);
-  const taxPct = Number(state.config.impuesto_porcentaje || 0);
-  const baseImp = Math.max(0, subtotal - posDiscount);
-  const impuestos = +(baseImp * (taxPct / 100)).toFixed(2);
-  const total = +(baseImp + impuestos).toFixed(2);
+  const cats = Array.from(new Set([
+    ...state.productos.map(p => p.categoria),
+    ...state.procedimientos.map(s => s.categoria)
+  ].filter(Boolean)));
+
+  const subtotal = state.cart.reduce((s, c) => s + c.precio * c.cantidad, 0);
+  const ivaPct = Number(state.config.impuesto_porcentaje || 0);
+  const impuestos = subtotal * (ivaPct / 100);
+  const total = subtotal + impuestos;
 
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Punto de Venta (POS)</h1><p class="page-sub">Facturación rápida de farmacia, tienda petshop y servicios médicos</p></div>
-      <button class="btn" onclick="navTo('facturacion')"><i data-lucide="receipt"></i> Historial de Ventas</button>
+      <div><h1 class="page-title">Punto de Venta (POS)</h1><p class="page-sub">Facturación rápida de farmacia, petshop y servicios veterinarios con descuento automático de stock</p></div>
+      <div class="fila">
+        <button class="btn" onclick="openProductoModal()">+ Producto Rápido</button>
+        <button class="btn" onclick="navTo('facturacion')">Historial de Ventas</button>
+      </div>
     </div>
 
     <div class="pos-layout">
       <div class="card">
         <div class="card-head">
-          <input id="pos-q" type="search" value="${esc(posSearch)}" placeholder="Buscar producto o servicio clínico…" style="max-width:340px">
-          <span class="badge b-teal">${catalog.length} ítems disponibles</span>
+          <input id="pos-q" type="search" value="${esc(posSearch)}" placeholder="Buscar producto o servicio…" style="max-width:260px">
+          <select id="pos-cat" style="width:auto">
+            <option value="">Todas las categorías</option>
+            ${cats.map(c => `<option ${posCat===c?"selected":""}>${esc(c)}</option>`).join("")}
+          </select>
         </div>
         <div class="card-body">
           <div class="prod-grid">
             ${catalog.map((it, idx) => `
-              <button type="button" class="prod-tile" onclick="addToCart('${it.tipo}','${it.id}')">
+              <button type="button" class="prod-tile" data-pos-idx="${idx}">
                 <div>
-                  <span class="badge ${it.tipo==="producto"?"b-info":"b-teal"}" style="font-size:.68rem">${it.tipo==="producto"?"Producto":"Servicio"}</span>
+                  <span class="badge ${it.kind==="servicio"?"b-info":"b-teal"}" style="font-size:.68rem">${esc(it.categoria)}</span>
                   <div style="font-weight:700;margin-top:6px;font-size:.9rem">${esc(it.nombre)}</div>
-                  <div style="font-size:.76rem;color:#64748b">${esc(it.sub)}</div>
                 </div>
-                <div style="font:700 1rem 'Bricolage Grotesque',sans-serif;color:#0d9488">${money(it.precio)}</div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px">
+                  <strong style="color:var(--saas-pri-dark)">${money(it.precio)}</strong>
+                  ${it.maxStock != null ? `<span style="font-size:.75rem;color:${it.maxStock<=5?"#dc2626":"#64748b"}">Stock: ${it.maxStock}</span>` : `<span style="font-size:.75rem;color:#64748b">Servicio</span>`}
+                </div>
               </button>
-            `).join("") || `<div style="color:#64748b">No hay productos o servicios. Créalos en Inventario o Procedimientos.</div>`}
+            `).join("") || `<p style="color:#64748b">No hay productos o servicios en el catálogo. Agrega productos en Inventario o servicios en Procedimientos.</p>`}
           </div>
         </div>
       </div>
 
       <div class="card">
-        <div class="card-head">
-          <span class="card-title">Ticket de Venta</span>
-          ${state.cart.length ? `<button class="btn sm pel" onclick="state.cart=[];viewPOS()">Vaciar</button>` : ""}
-        </div>
+        <div class="card-head"><span class="card-title">Ticket de Venta Actual</span><button class="btn sm pel" onclick="state.cart=[];viewPOS()">Vaciar</button></div>
         <div class="card-body" style="display:grid;gap:12px">
           <div class="form-grid">
             <div>
@@ -4357,54 +4415,46 @@ function viewPOS(){
               <datalist id="dl-pos-own">${state.propietarios.map(p => `<option value="${esc(p.nombre)}">`).join("")}</datalist>
             </div>
             <div>
-              <label>Mascota (opcional)</label>
+              <label>Mascota Asociada</label>
               <select id="pos-pet">
-                <option value="">—</option>
-                ${state.mascotas.map(m => `<option value="${m.id}">${esc(m.nombre)}</option>`).join("")}
+                <option value="">— Opcional —</option>
+                ${state.mascotas.map(m => `<option value="${esc(m.nombre)}">${esc(m.nombre)} (${esc(m.duenio_nombre||"")})</option>`).join("")}
               </select>
             </div>
           </div>
 
-          <div style="border:1px solid #e2e8f0;border-radius:10px;overflow:hidden">
-            <table class="saas-tbl">
-              <thead><tr><th>Ítem</th><th>Cant.</th><th>Subtotal</th><th></th></tr></thead>
-              <tbody>
-                ${state.cart.map((c, i) => `
-                  <tr>
-                    <td><strong>${esc(c.nombre)}</strong><div style="font-size:.75rem;color:#64748b">${money(c.precio)} c/u</div></td>
-                    <td><input type="number" min="1" value="${c.cantidad}" style="width:62px;min-height:30px;padding:2px 6px" onchange="updCartQty(${i}, this.value)"></td>
-                    <td><strong>${money(c.precio * c.cantidad)}</strong></td>
-                    <td><button class="btn sm pel" onclick="state.cart.splice(${i},1);viewPOS()">✕</button></td>
-                  </tr>
-                `).join("") || `<tr><td colspan="4" style="text-align:center;color:#64748b;padding:20px">Selecciona productos o servicios a la izquierda.</td></tr>`}
-              </tbody>
-            </table>
+          <div style="border-top:1px solid #e2e8f0;border-bottom:1px solid #e2e8f0;padding:10px 0;max-height:270px;overflow-y:auto">
+            ${state.cart.map((c, i) => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-bottom:1px dashed #f1f5f9">
+                <div style="min-width:0;flex:1">
+                  <div style="font-weight:600;font-size:.88rem">${esc(c.nombre)}</div>
+                  <div style="font-size:.76rem;color:#64748b">${money(c.precio)} c/u</div>
+                </div>
+                <div class="fila" style="gap:4px">
+                  <button type="button" class="btn sm" onclick="state.cart[${i}].cantidad>1?state.cart[${i}].cantidad--:state.cart.splice(${i},1);viewPOS()">-</button>
+                  <strong style="min-width:22px;text-align:center">${c.cantidad}</strong>
+                  <button type="button" class="btn sm" onclick="state.cart[${i}].cantidad++;viewPOS()">+</button>
+                  <strong style="min-width:64px;text-align:right">${money(c.precio * c.cantidad)}</strong>
+                </div>
+              </div>
+            `).join("") || `<div style="text-align:center;color:#64748b;padding:20px;font-size:.86rem">Selecciona productos o servicios de la izquierda para añadirlos al carrito.</div>`}
           </div>
 
-          <div class="form-grid">
-            <div>
-              <label>Descuento (${state.config.moneda})</label>
-              <input type="number" min="0" step="0.01" id="pos-disc" value="${posDiscount}">
-            </div>
-            <div>
-              <label>Método de Pago</label>
-              <select id="pos-pay">
-                ${(state.config.metodos_pago || "Efectivo,Tarjeta,Transferencia").split(",").map(m => `<option>${esc(m.trim())}</option>`).join("")}
-              </select>
-            </div>
-          </div>
-
-          <div style="background:#f8fafc;padding:12px 14px;border-radius:10px;display:grid;gap:4px;font-size:.9rem">
+          <div style="display:grid;gap:4px;font-size:.9rem">
             <div style="display:flex;justify-content:space-between"><span>Subtotal:</span><strong>${money(subtotal)}</strong></div>
-            <div style="display:flex;justify-content:space-between"><span>Descuento:</span><span>-${money(posDiscount)}</span></div>
-            <div style="display:flex;justify-content:space-between"><span>${esc(state.config.impuesto_nombre || "IVA")} (${taxPct}%):</span><span>${money(impuestos)}</span></div>
-            <div style="display:flex;justify-content:space-between;font-size:1.15rem;border-top:1px solid #cbd5e1;padding-top:6px;margin-top:4px;color:#0d9488">
-              <strong>TOTAL A COBRAR:</strong><strong>${money(total)}</strong>
-            </div>
+            <div style="display:flex;justify-content:space-between"><span>${esc(state.config.impuesto_nombre)} (${ivaPct}%):</span><strong>${money(impuestos)}</strong></div>
+            <div style="display:flex;justify-content:space-between;font-size:1.2rem;color:var(--saas-pri-dark);padding-top:6px;border-top:1px solid #e2e8f0"><span>TOTAL A COBRAR:</span><strong>${money(total)}</strong></div>
           </div>
 
-          <button class="btn pri" style="width:100%;min-height:44px;font-size:1rem" ${!state.cart.length ? "disabled" : ""} onclick="checkoutPOS()">
-            <i data-lucide="check-circle"></i> Finalizar Venta y Generar Comprobante
+          <div>
+            <label>Método de Pago</label>
+            <select id="pos-pay">
+              ${(state.config.metodos_pago || "Efectivo, Tarjeta, Transferencia").split(",").map(m => `<option>${esc(m.trim())}</option>`).join("")}
+            </select>
+          </div>
+
+          <button type="button" class="btn pri" style="width:100%;min-height:44px;font-size:1rem" id="pos-checkout" ${!state.cart.length?"disabled":""}>
+            <i data-lucide="check-circle-2"></i> Finalizar Venta y Emitir Comprobante
           </button>
         </div>
       </div>
@@ -4412,153 +4462,106 @@ function viewPOS(){
   `;
 
   $("pos-q").oninput = e => { posSearch = e.target.value; viewPOS(); };
-  $("pos-disc").onchange = e => { posDiscount = Math.max(0, Number(e.target.value || 0)); viewPOS(); };
-  icons();
-}
-
-function addToCart(tipo, id){
-  const item = tipo === "producto"
-    ? state.productos.find(p => String(p.id) === String(id))
-    : state.procedimientos.find(s => String(s.id) === String(id));
-  if (!item) return;
-  const precio = Number(tipo === "producto" ? item.precio_venta : item.precio) || 0;
-  const existing = state.cart.find(c => c.tipo === tipo && String(c.id) === String(id));
-  if (existing){
-    if (tipo === "producto" && existing.cantidad + 1 > Number(item.existencias)) return toast("Stock insuficiente en inventario.", true);
-    existing.cantidad++;
-  } else {
-    if (tipo === "producto" && Number(item.existencias) <= 0) return toast("Producto sin existencias.", true);
-    state.cart.push({ tipo, id: item.id, nombre: item.nombre, precio, cantidad: 1 });
-  }
-  viewPOS();
-}
-
-function updCartQty(idx, val){
-  const q = Math.max(1, Number(val || 1));
-  state.cart[idx].cantidad = q;
-  viewPOS();
-}
-
-async function checkoutPOS(){
-  if (!state.cart.length) return;
-  const subtotal = state.cart.reduce((s, it) => s + it.precio * it.cantidad, 0);
-  const taxPct = Number(state.config.impuesto_porcentaje || 0);
-  const baseImp = Math.max(0, subtotal - posDiscount);
-  const impuestos = +(baseImp * (taxPct / 100)).toFixed(2);
-  const total = +(baseImp + impuestos).toFixed(2);
-  const numVenta = "V-" + Date.now().toString().slice(-6);
-  const petId = $("pos-pet").value || null;
-  const pet = state.mascotas.find(m => m.id === petId);
-  const cliente = $("pos-client").value.trim() || pet?.duenio_nombre || "Consumidor Final";
-  const metodo = $("pos-pay").value;
-
-  const venta = await db.insert("ventas", {
-    numero_venta: numVenta,
-    cliente_nombre: cliente,
-    mascota_id: petId,
-    mascota_nombre: pet?.nombre || null,
-    items: state.cart,
-    subtotal,
-    descuento: posDiscount,
-    impuestos,
-    total,
-    metodo_pago: metodo,
-    estado_pago: "Pagada",
-    cajero: perfil.nombre
+  $("pos-cat").onchange = e => { posCat = e.target.value; viewPOS(); };
+  document.querySelectorAll("[data-pos-idx]").forEach(b => {
+    b.onclick = () => addToCart(catalog[Number(b.dataset.posIdx)]);
   });
 
-  // Registrar automáticamente en caja
-  await db.insert("movimientos_caja", {
-    tipo: "Ingreso",
-    concepto: `Venta POS ${numVenta} (${cliente})`,
-    categoria: "Ventas POS",
-    monto: total,
-    metodo_pago: metodo,
-    usuario_nombre: perfil.nombre
-  });
-
-  for (const it of state.cart){
-    if (it.tipo === "producto"){
-      const prod = state.productos.find(p => String(p.id) === String(it.id));
-      if (prod){
-        const nuevoStock = Math.max(0, Number(prod.existencias) - it.cantidad);
-        await db.update("productos", prod.id, { existencias: nuevoStock });
-        await db.insert("movimientos_inventario", {
-          producto_id: prod.id,
-          producto_nombre: prod.nombre,
-          tipo: "Salida",
-          cantidad: it.cantidad,
-          motivo: `Venta POS ${numVenta}`,
-          usuario_nombre: perfil.nombre
-        });
+  $("pos-checkout").onclick = async () => {
+    if (!state.cart.length) return;
+    $("pos-checkout").disabled = true;
+    const num = "V-" + Date.now().toString().slice(-6);
+    const ventaPayload = {
+      numero_venta: num,
+      cliente_nombre: $("pos-client").value.trim() || "Consumidor Final",
+      mascota_nombre: $("pos-pet").value || null,
+      subtotal: Number(subtotal.toFixed(2)),
+      impuestos: Number(impuestos.toFixed(2)),
+      descuento: 0,
+      total: Number(total.toFixed(2)),
+      metodo_pago: $("pos-pay").value,
+      estado_pago: "Pagada",
+      vendedor: perfil.nombre,
+      items: state.cart
+    };
+    try {
+      const saved = await db.insert("ventas", ventaPayload);
+      await db.insert("movimientos_caja", {
+        tipo: "Ingreso",
+        concepto: `Venta POS ${num} (${ventaPayload.cliente_nombre})`,
+        monto: ventaPayload.total,
+        metodo_pago: ventaPayload.metodo_pago,
+        responsable: perfil.nombre
+      });
+      for (const item of state.cart){
+        if (item.kind === "producto"){
+          const prod = state.productos.find(p => String(p.id) === String(item.id));
+          if (prod){
+            const nuevoStock = Math.max(0, Number(prod.existencias || 0) - item.cantidad);
+            await db.update("productos", prod.id, { existencias: nuevoStock });
+            await db.insert("movimientos_inventario", {
+              producto_id: prod.id,
+              producto_nombre: prod.nombre,
+              tipo: "Salida Venta",
+              cantidad: item.cantidad,
+              motivo: `Venta ${num}`,
+              responsable: perfil.nombre
+            });
+          }
+        }
       }
+      state.cart = [];
+      log("Registró venta POS", "ventas", `${num} (${money(ventaPayload.total)})`);
+      await syncAllData();
+      renderSaas();
+      toast(`Venta ${num} registrada por ${money(ventaPayload.total)}.`);
+      if (saved) printComprobanteVenta(saved);
+    } catch (err) {
+      toast("Error al procesar la venta: " + err.message, true);
+      $("pos-checkout").disabled = false;
     }
-  }
-
-  log("Registró venta POS", "ventas", `${numVenta} (${money(total)})`);
-  state.cart = [];
-  posDiscount = 0;
-  await syncAllData();
-  renderSaas();
-  toast(`Venta ${numVenta} completada por ${money(total)}.`);
-  if (venta) showReceiptModal(venta);
+  };
 }
 
-/* ============ 9. INVENTARIO, FARMACIA Y PROVEEDORES ============ */
-let invSearch = "", invCat = "", invTab = "productos";
+/* ============ 11. INVENTARIO, KARDEX Y PROVEEDORES ============ */
+let invTab = "productos", invSearch = "";
 function viewInventario(){
   const q = invSearch.trim().toLowerCase();
-  const list = state.productos.filter(p =>
-    (!invCat || p.categoria === invCat) &&
-    (p.nombre + " " + (p.codigo||"") + " " + (p.lote||"")).toLowerCase().includes(q)
-  );
-  const valorInv = state.productos.reduce((s, p) => s + Number(p.existencias || 0) * Number(p.precio_compra || 0), 0);
+  const prods = state.productos.filter(p => (p.nombre + " " + (p.codigo||"") + " " + (p.categoria||"")).toLowerCase().includes(q));
 
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Inventario, Farmacia y Proveedores</h1><p class="page-sub">Control de medicamentos, vacunas, insumos, lotes y proveedores</p></div>
+      <div><h1 class="page-title">Inventario, Farmacia y Proveedores</h1><p class="page-sub">Control de existencias, lotes, fechas de vencimiento y entradas/salidas de almacén</p></div>
       <div class="fila">
+        <button class="btn" onclick="openAjusteStockModal()"><i data-lucide="arrow-left-right"></i> Entrada / Ajuste Stock</button>
         <button class="btn" onclick="openProveedorModal()"><i data-lucide="truck"></i> Nuevo Proveedor</button>
-        <button class="btn" onclick="openStockMoveModal()"><i data-lucide="arrow-left-right"></i> Entrada / Salida Stock</button>
         <button class="btn pri" onclick="openProductoModal()"><i data-lucide="plus"></i> Nuevo Producto</button>
       </div>
     </div>
 
-    <div class="kpi-grid">
-      <div class="kpi-card"><div><div class="kpi-label">Total Productos</div><div class="kpi-val">${state.productos.length}</div></div><div class="kpi-ico" style="background:#ccfbf1;color:#0f766e"><i data-lucide="package"></i></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Stock Bajo / Crítico</div><div class="kpi-val">${state.productos.filter(p => Number(p.existencias) <= Number(p.stock_minimo||5)).length}</div></div><div class="kpi-ico" style="background:#fee2e2;color:#b91c1c"><i data-lucide="alert-triangle"></i></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Proveedores</div><div class="kpi-val">${state.proveedores.length}</div></div><div class="kpi-ico" style="background:#e0e7ff;color:#4338ca"><i data-lucide="truck"></i></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Valorización al Costo</div><div class="kpi-val">${money(valorInv)}</div></div><div class="kpi-ico" style="background:#dbeafe;color:#1d4ed8"><i data-lucide="coins"></i></div></div>
-    </div>
-
     <div class="tabs-bar">
-      <button class="tab-btn ${invTab==="productos"?"active":""}" onclick="invTab='productos';viewInventario()">Catálogo de Productos (${state.productos.length})</button>
+      <button class="tab-btn ${invTab==="productos"?"active":""}" onclick="invTab='productos';viewInventario()">Productos y Farmacia (${state.productos.length})</button>
+      <button class="tab-btn ${invTab==="movimientos"?"active":""}" onclick="invTab='movimientos';viewInventario()">Movimientos de Almacén (${state.movimientos.length})</button>
       <button class="tab-btn ${invTab==="proveedores"?"active":""}" onclick="invTab='proveedores';viewInventario()">Proveedores (${state.proveedores.length})</button>
-      <button class="tab-btn ${invTab==="kardex"?"active":""}" onclick="invTab='kardex';viewInventario()">Movimientos de Kardex (${state.movimientos.length})</button>
     </div>
 
     ${invTab === "productos" ? `
       <div class="card">
         <div class="card-head">
-          <div class="fila">
-            <input id="inv-q" type="search" value="${esc(invSearch)}" placeholder="Buscar por nombre, código o lote…">
-            <select id="inv-cat">
-              <option value="">Todas las categorías</option>
-              ${["Medicamento","Vacuna","Desparasitante","Alimento","Accesorio","Insumo Médico","General"].map(c => `<option ${invCat===c?"selected":""}>${c}</option>`).join("")}
-            </select>
-          </div>
+          <input id="inv-q" type="search" value="${esc(invSearch)}" placeholder="Buscar por código, nombre o categoría…" style="max-width:340px">
+          <span class="badge b-warn">${state.productos.filter(p=>Number(p.existencias)<=Number(p.stock_minimo||5)).length} con bajo stock</span>
         </div>
         <div class="tbl-wrap"><table class="saas-tbl">
-          <thead><tr><th>Código</th><th>Producto</th><th>Categoría</th><th>Existencias</th><th>Compra / Venta</th><th>Vencimiento</th><th>Acciones</th></tr></thead>
+          <thead><tr><th>Código</th><th>Producto</th><th>Categoría</th><th>Costo / Venta</th><th>Stock</th><th>Vencimiento</th><th>Acciones</th></tr></thead>
           <tbody>
-            ${list.map(p => {
+            ${prods.map(p => {
               const low = Number(p.existencias) <= Number(p.stock_minimo || 5);
               return `<tr>
-                <td><code>${esc(p.codigo || "—")}</code></td>
+                <td style="font-family:monospace;font-size:.82rem">${esc(p.codigo || "—")}</td>
                 <td><strong>${esc(p.nombre)}</strong>${p.lote?`<div style="font-size:.75rem;color:#64748b">Lote: ${esc(p.lote)}</div>`:""}</td>
-                <td><span class="badge b-gray">${esc(p.categoria)}</span></td>
-                <td><span class="badge ${low ? "b-err" : "b-ok"}">${p.existencias} uds</span> <span style="font-size:.75rem;color:#64748b">(mín ${p.stock_minimo})</span></td>
+                <td><span class="badge b-gray">${esc(p.categoria || "General")}</span></td>
                 <td>${money(p.precio_compra)} / <strong>${money(p.precio_venta)}</strong></td>
+                <td><span class="badge ${low?"b-err":"b-ok"}">${p.existencias} uds</span></td>
                 <td>${fecha(p.fecha_vencimiento)}</td>
                 <td>
                   <div class="fila">
@@ -4567,93 +4570,61 @@ function viewInventario(){
                   </div>
                 </td>
               </tr>`;
-            }).join("") || `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">Sin productos registrados.</td></tr>`}
+            }).join("") || `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">No hay productos registrados.</td></tr>`}
           </tbody>
         </table></div>
       </div>
-    ` : invTab === "proveedores" ? `
+    ` : invTab === "movimientos" ? `
       <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
-        <thead><tr><th>Proveedor</th><th>RUC / NIT</th><th>Contacto</th><th>Teléfono</th><th>Categoría</th><th></th></tr></thead>
+        <thead><tr><th>Fecha</th><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Motivo</th><th>Responsable</th></tr></thead>
         <tbody>
-          ${state.proveedores.map(pr => `<tr>
-            <td><strong>${esc(pr.nombre)}</strong><div style="font-size:.76rem;color:#64748b">${esc(pr.email || "")}</div></td>
-            <td>${esc(pr.nit_ruc || "—")}</td>
-            <td>${esc(pr.contacto || "—")}</td>
-            <td>${esc(pr.telefono || "—")}</td>
-            <td><span class="badge b-teal">${esc(pr.categoria || "General")}</span></td>
-            <td><button class="btn sm pel" onclick="delProveedor('${pr.id}')">Quitar</button></td>
-          </tr>`).join("") || `<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748b">No hay proveedores registrados.</td></tr>`}
+          ${state.movimientos.map(m => `<tr>
+            <td>${fechaHora(m.creado_en)}</td>
+            <td><strong>${esc(m.producto_nombre)}</strong></td>
+            <td><span class="badge ${m.tipo.includes("Entrada")?"b-ok":"b-warn"}">${esc(m.tipo)}</span></td>
+            <td><strong>${m.cantidad}</strong></td>
+            <td>${esc(m.motivo || "—")}</td>
+            <td>${esc(m.responsable || "—")}</td>
+          </tr>`).join("") || `<tr><td colspan="6" style="color:#64748b">Sin movimientos registrados.</td></tr>`}
         </tbody>
       </table></div></div>
     ` : `
       <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
-        <thead><tr><th>Fecha</th><th>Producto</th><th>Tipo</th><th>Cantidad</th><th>Motivo</th><th>Usuario</th></tr></thead>
+        <thead><tr><th>Proveedor</th><th>RUC / ID</th><th>Contacto</th><th>Teléfono</th><th>Correo</th><th></th></tr></thead>
         <tbody>
-          ${state.movimientos.slice(0,50).map(mv => `<tr>
-            <td>${fechaHora(mv.creado_en)}</td>
-            <td><strong>${esc(mv.producto_nombre)}</strong></td>
-            <td><span class="badge ${mv.tipo==="Entrada"?"b-ok":"b-warn"}">${esc(mv.tipo)}</span></td>
-            <td><strong>${mv.cantidad}</strong></td>
-            <td>${esc(mv.motivo || "—")}</td>
-            <td>${esc(mv.usuario_nombre || "—")}</td>
-          </tr>`).join("") || `<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748b">Sin movimientos registrados.</td></tr>`}
+          ${state.proveedores.map(pr => `<tr>
+            <td><strong>${esc(pr.nombre)}</strong></td>
+            <td>${esc(pr.nit_ruc || "—")}</td>
+            <td>${esc(pr.contacto || "—")}</td>
+            <td>${esc(pr.telefono || "—")}</td>
+            <td>${esc(pr.email || "—")}</td>
+            <td><button class="btn sm pel" onclick="delProveedor('${pr.id}')">Quitar</button></td>
+          </tr>`).join("") || `<tr><td colspan="6" style="color:#64748b">Sin proveedores registrados.</td></tr>`}
         </tbody>
       </table></div></div>
     `}
   `;
   if ($("inv-q")) $("inv-q").oninput = e => { invSearch = e.target.value; viewInventario(); };
-  if ($("inv-cat")) $("inv-cat").onchange = e => { invCat = e.target.value; viewInventario(); };
 }
-
-function openProveedorModal(){
-  openModal({
-    title: "Registrar Proveedor",
-    bodyHTML: `
-      <form id="f-prov" class="form-grid">
-        <div class="full"><label>Razón Social / Nombre *</label><input name="nombre" required></div>
-        <div><label>RUC / NIT</label><input name="nit_ruc"></div>
-        <div><label>Persona de Contacto</label><input name="contacto"></div>
-        <div><label>Teléfono</label><input name="telefono"></div>
-        <div><label>Correo</label><input type="email" name="email"></div>
-        <div class="full"><label>Categoría</label><input name="categoria" value="Distribuidor Veterinario"></div>
-      </form>
-    `,
-    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-prov" class="btn pri">Guardar Proveedor</button>`
-  });
-  $("f-prov").onsubmit = async e => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    await db.insert("proveedores", {
-      nombre: fd.get("nombre").trim(),
-      nit_ruc: fd.get("nit_ruc").trim() || null,
-      contacto: fd.get("contacto").trim() || null,
-      telefono: fd.get("telefono").trim() || null,
-      email: fd.get("email").trim() || null,
-      categoria: fd.get("categoria").trim() || "General"
-    });
-    closeModal(); await syncAllData(); renderSaas(); toast("Proveedor guardado.");
-  };
-}
-async function delProveedor(id){ if (confirm("¿Eliminar proveedor?")){ await db.remove("proveedores", id); await syncAllData(); renderSaas(); } }
 
 function openProductoModal(id = null){
   const p = id ? state.productos.find(x => String(x.id) === String(id)) : null;
   const isEdit = Boolean(p);
   openModal({
-    title: isEdit ? `Editar Producto · ${p.nombre}` : "Registrar Producto en Inventario",
+    title: isEdit ? "Editar Producto" : "Nuevo Producto en Inventario",
     size: "wide",
     bodyHTML: `
       <form id="f-prod" class="form-grid">
-        <div><label>Código / SKU</label><input name="codigo" value="${esc(p?.codigo || "")}"></div>
-        <div><label>Categoría *</label><select name="categoria">${["Medicamento","Vacuna","Desparasitante","Alimento","Accesorio","Insumo Médico","General"].map(c => `<option ${p?.categoria===c?"selected":""}>${c}</option>`).join("")}</select></div>
+        <div><label>Código / SKU</label><input name="codigo" value="${esc(p?.codigo || "")}" placeholder="MED-001"></div>
+        <div><label>Categoría</label><select name="categoria">${["Medicamento","Vacuna","Alimento","Accesorio","Insumo Clínico","Higiene"].map(c => `<option ${p?.categoria===c?"selected":""}>${c}</option>`).join("")}</select></div>
         <div class="full"><label>Nombre del Producto *</label><input name="nombre" value="${esc(p?.nombre || "")}" required></div>
         <div><label>Precio Compra (${state.config.moneda})</label><input type="number" step="0.01" name="precio_compra" value="${p?.precio_compra ?? 0}"></div>
         <div><label>Precio Venta (${state.config.moneda}) *</label><input type="number" step="0.01" name="precio_venta" value="${p?.precio_venta ?? 0}" required></div>
         <div><label>Existencias Actuales *</label><input type="number" name="existencias" value="${p?.existencias ?? 0}" required></div>
-        <div><label>Stock Mínimo (alerta)</label><input type="number" name="stock_minimo" value="${p?.stock_minimo ?? 5}"></div>
+        <div><label>Stock Mínimo Alerta</label><input type="number" name="stock_minimo" value="${p?.stock_minimo ?? 5}"></div>
         <div><label>Lote</label><input name="lote" value="${esc(p?.lote || "")}"></div>
         <div><label>Fecha de Vencimiento</label><input type="date" name="fecha_vencimiento" value="${p?.fecha_vencimiento || ""}"></div>
-        <div class="full"><label>Proveedor</label><input name="proveedor" list="dl-provs" value="${esc(p?.proveedor || "")}"><datalist id="dl-provs">${state.proveedores.map(pr=>`<option value="${esc(pr.nombre)}">`).join("")}</datalist></div>
+        <div class="full"><label>Proveedor</label><select name="proveedor_id"><option value="">— Seleccionar —</option>${state.proveedores.map(pr => `<option value="${pr.id}" ${p?.proveedor_id===pr.id?"selected":""}>${esc(pr.nombre)}</option>`).join("")}</select></div>
       </form>
     `,
     footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-prod" class="btn pri">Guardar Producto</button>`
@@ -4671,215 +4642,226 @@ function openProductoModal(id = null){
       stock_minimo: Number(fd.get("stock_minimo") || 5),
       lote: fd.get("lote").trim() || null,
       fecha_vencimiento: fd.get("fecha_vencimiento") || null,
-      proveedor: fd.get("proveedor").trim() || null
+      proveedor_id: fd.get("proveedor_id") || null
     };
     if (isEdit) await db.update("productos", p.id, payload);
     else await db.insert("productos", payload);
-    log(isEdit ? "Editó producto" : "Creó producto", "productos", payload.nombre);
     closeModal(); await syncAllData(); renderSaas(); toast("Producto guardado.");
   };
 }
 
-function openStockMoveModal(){
-  if (!state.productos.length) return toast("Primero crea un producto en inventario.", true);
+function openAjusteStockModal(){
   openModal({
-    title: "Movimiento de Inventario (Entrada / Salida)",
+    title: "Registrar Entrada o Ajuste de Inventario",
     bodyHTML: `
-      <form id="f-smove" class="form-grid">
+      <form id="f-stk" class="form-grid">
         <div class="full">
           <label>Producto *</label>
-          <select name="producto_id" required>${state.productos.map(p => `<option value="${p.id}">${esc(p.nombre)} (Actual: ${p.existencias})</option>`).join("")}</select>
+          <select name="producto_id" required>
+            ${state.productos.map(p => `<option value="${p.id}">${esc(p.nombre)} (Actual: ${p.existencias})</option>`).join("")}
+          </select>
         </div>
-        <div><label>Tipo de Movimiento *</label><select name="tipo"><option value="Entrada">Entrada (Compra / Reposición)</option><option value="Salida">Salida (Uso clínico / Merma)</option></select></div>
+        <div><label>Tipo de Movimiento</label><select name="tipo"><option>Entrada Compra</option><option>Ajuste Positivo</option><option>Salida Uso Interno</option><option>Merma / Vencido</option></select></div>
         <div><label>Cantidad *</label><input type="number" min="1" name="cantidad" value="1" required></div>
-        <div class="full"><label>Motivo / Referencia</label><input name="motivo" placeholder="Ej. Factura proveedor #412, uso en cirugía…"></div>
+        <div class="full"><label>Motivo / Factura Proveedor</label><input name="motivo" placeholder="Ej. Compra factura #001-452"></div>
       </form>
     `,
-    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-smove" class="btn pri">Registrar Movimiento</button>`
+    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-stk" class="btn pri">Aplicar Movimiento</button>`
   });
-  $("f-smove").onsubmit = async e => {
+  $("f-stk").onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const prod = state.productos.find(p => String(p.id) === String(fd.get("producto_id")));
+    if (!prod) return;
     const tipo = fd.get("tipo");
-    const cant = Number(fd.get("cantidad") || 1);
-    const nuevo = tipo === "Entrada" ? Number(prod.existencias) + cant : Math.max(0, Number(prod.existencias) - cant);
+    const qty = Number(fd.get("cantidad") || 0);
+    const isEntry = tipo.startsWith("Entrada") || tipo.includes("Positivo");
+    const nuevo = isEntry ? Number(prod.existencias || 0) + qty : Math.max(0, Number(prod.existencias || 0) - qty);
     await db.update("productos", prod.id, { existencias: nuevo });
     await db.insert("movimientos_inventario", {
       producto_id: prod.id,
       producto_nombre: prod.nombre,
       tipo,
-      cantidad: cant,
-      motivo: fd.get("motivo").trim() || tipo,
-      usuario_nombre: perfil.nombre
+      cantidad: qty,
+      motivo: fd.get("motivo").trim() || null,
+      responsable: perfil.nombre
     });
-    closeModal(); await syncAllData(); renderSaas(); toast("Stock actualizado.");
+    closeModal(); await syncAllData(); renderSaas(); toast("Inventario actualizado.");
+  };
+}
+
+function openProveedorModal(){
+  openModal({
+    title: "Registrar Proveedor",
+    bodyHTML: `
+      <form id="f-prov" class="form-grid">
+        <div class="full"><label>Razón Social / Nombre *</label><input name="nombre" required></div>
+        <div><label>RUC / NIT</label><input name="nit_ruc"></div>
+        <div><label>Persona de Contacto</label><input name="contacto"></div>
+        <div><label>Teléfono</label><input name="telefono"></div>
+        <div><label>Correo</label><input type="email" name="email"></div>
+      </form>
+    `,
+    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-prov" class="btn pri">Guardar</button>`
+  });
+  $("f-prov").onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    await db.insert("proveedores", {
+      nombre: fd.get("nombre").trim(),
+      nit_ruc: fd.get("nit_ruc").trim() || null,
+      contacto: fd.get("contacto").trim() || null,
+      telefono: fd.get("telefono").trim() || null,
+      email: fd.get("email").trim() || null
+    });
+    closeModal(); await syncAllData(); renderSaas(); toast("Proveedor registrado.");
   };
 }
 async function delProducto(id){ if (confirm("¿Eliminar producto?")){ await db.remove("productos", id); await syncAllData(); renderSaas(); } }
+async function delProveedor(id){ if (confirm("¿Eliminar proveedor?")){ await db.remove("proveedores", id); await syncAllData(); renderSaas(); } }
 
-/* ============ 10. FACTURACIÓN Y MOVIMIENTOS DE CAJA ============ */
-let facTab = "ventas";
+/* ============ 12. FACTURACIÓN Y CAJA ============ */
 function viewFacturacion(){
-  const validSales = state.ventas.filter(v => v.estado_pago !== "Anulada");
-  const totalFacturado = validSales.reduce((s, v) => s + Number(v.total || 0), 0);
-  const ingresosCaja = state.movimientosCaja.filter(m => m.tipo === "Ingreso").reduce((s, m) => s + Number(m.monto || 0), 0);
-  const egresosCaja = state.movimientosCaja.filter(m => m.tipo === "Egreso").reduce((s, m) => s + Number(m.monto || 0), 0);
+  const ingresos = state.movimientosCaja.filter(m => m.tipo === "Ingreso").reduce((s,m) => s + Number(m.monto||0), 0);
+  const egresos = state.movimientosCaja.filter(m => m.tipo === "Egreso").reduce((s,m) => s + Number(m.monto||0), 0);
+  const balance = ingresos - egresos;
 
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Facturación, Comprobantes y Caja</h1><p class="page-sub">Historial de ventas, recibos emitidos y flujo de ingresos/egresos de caja</p></div>
+      <div><h1 class="page-title">Facturación, Comprobantes y Caja</h1><p class="page-sub">Control de flujo de caja diario, ingresos por ventas y registro de egresos operativos</p></div>
       <div class="fila">
-        <button class="btn" onclick="openCajaModal()"><i data-lucide="wallet"></i> Registrar Ingreso / Egreso Caja</button>
-        <button class="btn pri" onclick="navTo('pos')"><i data-lucide="plus"></i> Nueva Venta POS</button>
+        <button class="btn" onclick="openMovimientoCajaModal()"><i data-lucide="wallet"></i> Registrar Ingreso / Egreso</button>
+        <button class="btn pri" onclick="navTo('pos')"><i data-lucide="shopping-cart"></i> Ir al POS</button>
       </div>
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card"><div><div class="kpi-label">Comprobantes Válidos</div><div class="kpi-val">${validSales.length}</div></div><div class="kpi-ico" style="background:#ccfbf1;color:#0f766e"><i data-lucide="receipt"></i></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Total Facturado POS</div><div class="kpi-val">${money(totalFacturado)}</div></div><div class="kpi-ico" style="background:#dcfce7;color:#15803d"><i data-lucide="dollar-sign"></i></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Egresos de Caja</div><div class="kpi-val">${money(egresosCaja)}</div></div><div class="kpi-ico" style="background:#fee2e2;color:#b91c1c"><i data-lucide="arrow-down-circle"></i></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Saldo Neto en Caja</div><div class="kpi-val">${money(ingresosCaja - egresosCaja)}</div></div><div class="kpi-ico" style="background:#dbeafe;color:#1d4ed8"><i data-lucide="vault"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Ingresos en Caja</div><div class="kpi-val" style="color:var(--ok)">${money(ingresos)}</div></div><div class="kpi-ico" style="background:#dcfce7;color:#15803d"><i data-lucide="trending-up"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Egresos / Gastos</div><div class="kpi-val" style="color:var(--err)">${money(egresos)}</div></div><div class="kpi-ico" style="background:#fee2e2;color:#b91c1c"><i data-lucide="trending-down"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Saldo Neto en Caja</div><div class="kpi-val">${money(balance)}</div></div><div class="kpi-ico" style="background:#dbeafe;color:#1d4ed8"><i data-lucide="landmark"></i></div></div>
     </div>
 
-    <div class="tabs-bar">
-      <button class="tab-btn ${facTab==="ventas"?"active":""}" onclick="facTab='ventas';viewFacturacion()">Comprobantes / Facturas (${state.ventas.length})</button>
-      <button class="tab-btn ${facTab==="caja"?"active":""}" onclick="facTab='caja';viewFacturacion()">Movimientos de Caja (${state.movimientosCaja.length})</button>
-    </div>
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-head"><span class="card-title">Comprobantes y Ventas (${state.ventas.length})</span></div>
+        <div class="tbl-wrap"><table class="saas-tbl">
+          <thead><tr><th>N°</th><th>Fecha</th><th>Cliente</th><th>Método</th><th>Total</th><th></th></tr></thead>
+          <tbody>
+            ${state.ventas.map((v, idx) => `<tr>
+              <td><strong>${esc(v.numero_venta)}</strong></td>
+              <td>${fechaHora(v.creado_en)}</td>
+              <td>${esc(v.cliente_nombre)}</td>
+              <td><span class="badge b-gray">${esc(v.metodo_pago)}</span></td>
+              <td><strong>${money(v.total)}</strong></td>
+              <td><button class="btn sm" onclick="printComprobanteVenta(state.ventas[${idx}])">Ticket</button></td>
+            </tr>`).join("") || `<tr><td colspan="6" style="color:#64748b">Aún no hay ventas registradas.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>
 
-    ${facTab === "ventas" ? `
-      <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
-        <thead><tr><th>N° Venta</th><th>Fecha</th><th>Cliente / Mascota</th><th>Método</th><th>Total</th><th>Estado</th><th>Acciones</th></tr></thead>
-        <tbody>
-          ${state.ventas.map(v => `<tr>
-            <td><strong>${esc(v.numero_venta)}</strong></td>
-            <td>${fechaHora(v.creado_en)}</td>
-            <td><strong>${esc(v.cliente_nombre)}</strong>${v.mascota_nombre?`<div style="font-size:.76rem;color:#64748b">Mascota: ${esc(v.mascota_nombre)}</div>`:""}</td>
-            <td>${esc(v.metodo_pago)}</td>
-            <td><strong>${money(v.total)}</strong></td>
-            <td><span class="badge ${v.estado_pago==="Anulada"?"b-err":"b-ok"}">${esc(v.estado_pago)}</span></td>
-            <td>
-              <div class="fila">
-                <button class="btn sm" onclick='showReceiptModal(${JSON.stringify(v).replace(/'/g,"&#39;")})'>Comprobante</button>
-                ${v.estado_pago !== "Anulada" && isAdmin() ? `<button class="btn sm pel" onclick="anularVenta('${v.id}')">Anular</button>` : ""}
-              </div>
-            </td>
-          </tr>`).join("") || `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">No hay ventas registradas todavía.</td></tr>`}
-        </tbody>
-      </table></div></div>
-    ` : `
-      <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
-        <thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Categoría</th><th>Método</th><th>Monto</th><th>Usuario</th></tr></thead>
-        <tbody>
-          ${state.movimientosCaja.map(mc => `<tr>
-            <td>${fechaHora(mc.creado_en)}</td>
-            <td><span class="badge ${mc.tipo==="Ingreso"?"b-ok":"b-err"}">${esc(mc.tipo)}</span></td>
-            <td><strong>${esc(mc.concepto)}</strong></td>
-            <td>${esc(mc.categoria || "—")}</td>
-            <td>${esc(mc.metodo_pago || "Efectivo")}</td>
-            <td><strong style="color:${mc.tipo==="Ingreso"?"#15803d":"#b91c1c"}">${mc.tipo==="Ingreso"?"+":"-"}${money(mc.monto)}</strong></td>
-            <td>${esc(mc.usuario_nombre || "—")}</td>
-          </tr>`).join("") || `<tr><td colspan="7" style="text-align:center;padding:24px;color:#64748b">Sin movimientos de caja registrados.</td></tr>`}
-        </tbody>
-      </table></div></div>
-    `}
+      <div class="card">
+        <div class="card-head"><span class="card-title">Movimientos de Caja (${state.movimientosCaja.length})</span></div>
+        <div class="tbl-wrap"><table class="saas-tbl">
+          <thead><tr><th>Fecha</th><th>Tipo</th><th>Concepto</th><th>Monto</th></tr></thead>
+          <tbody>
+            ${state.movimientosCaja.map(m => `<tr>
+              <td style="font-size:.78rem">${fechaHora(m.creado_en)}</td>
+              <td><span class="badge ${m.tipo==="Ingreso"?"b-ok":"b-err"}">${esc(m.tipo)}</span></td>
+              <td>${esc(m.concepto)}</td>
+              <td><strong>${m.tipo==="Egreso"?"-":""}${money(m.monto)}</strong></td>
+            </tr>`).join("") || `<tr><td colspan="4" style="color:#64748b">Sin movimientos de caja.</td></tr>`}
+          </tbody>
+        </table></div>
+      </div>
+    </div>
   `;
 }
 
-function openCajaModal(){
+function openMovimientoCajaModal(){
   openModal({
     title: "Registrar Movimiento de Caja",
     bodyHTML: `
       <form id="f-caja" class="form-grid">
-        <div><label>Tipo *</label><select name="tipo"><option value="Ingreso">Ingreso</option><option value="Egreso">Egreso / Gasto</option></select></div>
+        <div><label>Tipo</label><select name="tipo"><option>Egreso</option><option>Ingreso</option></select></div>
         <div><label>Monto (${state.config.moneda}) *</label><input type="number" step="0.01" min="0.01" name="monto" required></div>
-        <div class="full"><label>Concepto *</label><input name="concepto" required placeholder="Ej. Pago servicios básicos, compra insumos menores, abono cliente…"></div>
-        <div><label>Categoría</label><select name="categoria"><option>Operativo</option><option>Proveedores</option><option>Servicios Básicos</option><option>Nómina</option><option>Otros Ingresos</option></select></div>
-        <div><label>Método de Pago</label><select name="metodo_pago"><option>Efectivo</option><option>Transferencia</option><option>Tarjeta</option></select></div>
+        <div class="full"><label>Concepto / Descripción *</label><input name="concepto" required placeholder="Ej. Pago insumos, servicios básicos, apertura de caja…"></div>
+        <div><label>Método</label><select name="metodo_pago"><option>Efectivo</option><option>Transferencia</option><option>Tarjeta</option></select></div>
       </form>
     `,
-    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-caja" class="btn pri">Registrar en Caja</button>`
+    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-caja" class="btn pri">Guardar</button>`
   });
   $("f-caja").onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
     await db.insert("movimientos_caja", {
       tipo: fd.get("tipo"),
-      monto: Number(fd.get("monto") || 0),
+      monto: Number(fd.get("monto")),
       concepto: fd.get("concepto").trim(),
-      categoria: fd.get("categoria"),
       metodo_pago: fd.get("metodo_pago"),
-      usuario_nombre: perfil.nombre
+      responsable: perfil.nombre
     });
     closeModal(); await syncAllData(); renderSaas(); toast("Movimiento de caja registrado.");
   };
 }
 
-function showReceiptModal(v){
+function printComprobanteVenta(v){
+  if (!v) return;
   const items = Array.isArray(v.items) ? v.items : [];
   openModal({
-    title: `Comprobante de Venta · ${v.numero_venta}`,
+    title: `Comprobante ${v.numero_venta}`,
     bodyHTML: `
-      <div style="padding:8px">
-        <div style="text-align:center;border-bottom:1px dashed #94a3b8;padding-bottom:12px;margin-bottom:12px">
-          <h3 style="color:#0d9488">${esc(state.config.nombre_clinica)}</h3>
-          <div style="font-size:.8rem;color:#64748b">RUC/NIT: ${esc(state.config.nit_ruc)} · ${esc(state.config.direccion)}</div>
-          <div style="font-size:.8rem;color:#64748b">Tel: ${esc(state.config.telefono)}</div>
+      <div style="font-family:monospace;font-size:.88rem;padding:8px">
+        <div style="text-align:center;border-bottom:1px dashed #94a3b8;padding-bottom:8px;margin-bottom:10px">
+          <strong>${esc(state.config.nombre_clinica)}</strong><br>
+          RUC/NIT: ${esc(state.config.nit_ruc || "—")}<br>
+          ${esc(state.config.direccion)}<br>
+          Tel: ${esc(state.config.telefono)}
         </div>
-        <div style="font-size:.85rem;margin-bottom:12px">
-          <div><strong>Comprobante:</strong> ${esc(v.numero_venta)}</div>
-          <div><strong>Fecha:</strong> ${fechaHora(v.creado_en)}</div>
-          <div><strong>Cliente:</strong> ${esc(v.cliente_nombre)}</div>
-          <div><strong>Método de Pago:</strong> ${esc(v.metodo_pago)}</div>
-        </div>
-        <table class="saas-tbl">
-          <thead><tr><th>Detalle</th><th>Cant.</th><th>Total</th></tr></thead>
+        <div><strong>Comprobante:</strong> ${esc(v.numero_venta)}</div>
+        <div><strong>Fecha:</strong> ${fechaHora(v.creado_en)}</div>
+        <div><strong>Cliente:</strong> ${esc(v.cliente_nombre)}</div>
+        ${v.mascota_nombre ? `<div><strong>Mascota:</strong> ${esc(v.mascota_nombre)}</div>` : ""}
+        <div><strong>Pago:</strong> ${esc(v.metodo_pago)}</div>
+        <table class="saas-tbl" style="margin:10px 0">
+          <thead><tr><th>Detalle</th><th>Cant</th><th>Total</th></tr></thead>
           <tbody>
-            ${items.map(it => `<tr><td>${esc(it.nombre)}</td><td>${it.cantidad}</td><td>${money(it.precio * it.cantidad)}</td></tr>`).join("")}
+            ${items.map(it => `<tr><td>${esc(it.nombre)}</td><td>${it.cantidad}</td><td>${money(it.precio * it.cantidad)}</td></tr>`).join("") || `<tr><td colspan="3">Venta general</td></tr>`}
           </tbody>
         </table>
-        <div style="margin-top:12px;text-align:right;font-size:.9rem">
+        <div style="text-align:right;border-top:1px dashed #94a3b8;padding-top:8px">
           <div>Subtotal: ${money(v.subtotal)}</div>
-          <div>Descuento: -${money(v.descuento)}</div>
-          <div>${esc(state.config.impuesto_nombre || "IVA")}: ${money(v.impuestos)}</div>
-          <div style="font-size:1.1rem;font-weight:700;color:#0d9488;margin-top:4px">TOTAL: ${money(v.total)}</div>
+          <div>${esc(state.config.impuesto_nombre)}: ${money(v.impuestos)}</div>
+          <div style="font-size:1.1rem"><strong>TOTAL: ${money(v.total)}</strong></div>
         </div>
       </div>
     `,
-    footHTML: `<button class="btn" onclick="closeModal()">Cerrar</button><button class="btn pri" onclick="window.print()"><i data-lucide="printer"></i> Imprimir</button>`
+    footHTML: `<button class="btn" onclick="closeModal()">Cerrar</button><button class="btn pri" onclick="window.print()">Imprimir Ticket</button>`
   });
 }
 
-async function anularVenta(id){
-  if (!confirm("¿Anular esta venta?")) return;
-  await db.update("ventas", id, { estado_pago: "Anulada" });
-  log("Anuló venta", "ventas", id);
-  await syncAllData(); renderSaas(); toast("Venta anulada.");
-}
-
-/* ============ 11. RECORDATORIOS Y AUTOMATIZACIÓN ============ */
+/* ============ 13. RECORDATORIOS AUTOMÁTICOS Y WHATSAPP ============ */
 function viewRecordatorios(){
   const alerts = computeAlerts();
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Recordatorios y Alertas Automáticas</h1><p class="page-sub">Seguimiento preventivo de vacunas, desparasitaciones, citas y stock con envío rápido por WhatsApp</p></div>
+      <div><h1 class="page-title">Recordatorios y Seguimiento Preventivo</h1><p class="page-sub">Alertas automáticas de vacunas, desparasitaciones y citas con envío directo por WhatsApp</p></div>
     </div>
 
     <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
-      <thead><tr><th>Categoría</th><th>Paciente / Ítem</th><th>Detalle</th><th>Propietario</th><th>Acción Rápida</th></tr></thead>
+      <thead><tr><th>Categoría</th><th>Paciente / Detalle</th><th>Propietario</th><th>Vencimiento / Estado</th><th>Acción Rápida</th></tr></thead>
       <tbody>
         ${alerts.map(a => {
-          const cleanPhone = (a.phone || "").replace(/\D/g, "");
-          const waMsg = encodeURIComponent(`Hola ${a.owner || ""}, te saludamos de ${state.config.nombre_clinica}. Te recordamos: ${a.title} (${a.desc}).`);
+          const phoneClean = (a.phone || "").replace(/\D/g, "");
+          const msg = encodeURIComponent(`Hola ${a.owner || ""}, te saludamos de ${state.config.nombre_clinica}. Te recordamos: ${a.title} (${a.desc}). ¿Deseas agendar tu visita?`);
           return `<tr>
-            <td><span class="badge b-${a.type === "err" ? "err" : a.type === "warn" ? "warn" : "info"}">${esc(a.cat)}</span></td>
-            <td><strong>${esc(a.title)}</strong></td>
-            <td>${esc(a.desc)}</td>
-            <td>${esc(a.owner || "—")} ${a.phone ? `(${esc(a.phone)})` : ""}</td>
+            <td><span class="badge b-${a.type==="err"?"err":a.type==="warn"?"b-warn":"info"}">${esc(a.cat)}</span></td>
+            <td><strong>${esc(a.title)}</strong><div style="font-size:.78rem;color:#64748b">${esc(a.desc)}</div></td>
+            <td>${esc(a.owner || "—")}<div style="font-size:.76rem;color:#64748b">${esc(a.phone || "")}</div></td>
+            <td>${a.type==="err"?"Vencido":"Próximo"}</td>
             <td>
               <div class="fila">
-                ${cleanPhone ? `<a class="btn sm verde" target="_blank" href="https://wa.me/${cleanPhone}?text=${waMsg}"><i data-lucide="message-circle"></i> WhatsApp</a>` : ""}
-                ${a.petId ? `<button class="btn sm" onclick="navTo('historia','${a.petId}')">Abrir Historia</button>` : ""}
+                ${phoneClean ? `<a class="btn sm verde" target="_blank" href="https://wa.me/${phoneClean}?text=${msg}"><i data-lucide="message-circle"></i> WhatsApp</a>` : ""}
+                ${a.petId ? `<button class="btn sm" onclick="navTo('historia','${a.petId}')">Ver Ficha</button>` : ""}
               </div>
             </td>
           </tr>`;
@@ -4889,489 +4871,492 @@ function viewRecordatorios(){
   `;
 }
 
-/* ============ 12. MARKETING Y FIDELIZACIÓN ============ */
+/* ============ 14. MARKETING Y CAMPAÑAS ============ */
 function viewMarketing(){
+  const segCount = seg => {
+    if (seg === "Todos") return state.propietarios.length;
+    if (seg === "Perros") return state.mascotas.filter(m => m.especie === "Perro").length;
+    if (seg === "Gatos") return state.mascotas.filter(m => m.especie === "Gato").length;
+    if (seg === "Vacunas Vencidas") return state.mascotas.filter(m => !m.vacunas_al_dia).length;
+    return state.propietarios.length;
+  };
+
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Marketing y Fidelización</h1><p class="page-sub">Segmentación de clientes y campañas preventivas para vacunación, peluquería y bienestar</p></div>
+      <div><h1 class="page-title">Marketing y Fidelización de Clientes</h1><p class="page-sub">Segmentación de tutores, campañas preventivas y difusión multicanal</p></div>
       <button class="btn pri" onclick="openCampanaModal()"><i data-lucide="megaphone"></i> Nueva Campaña</button>
     </div>
 
-    <div class="grid-3" style="margin-bottom:18px">
-      <div class="card"><div class="card-body">
-        <span class="badge b-teal">Segmento 1</span>
-        <h3 style="margin:8px 0 4px">Todos los Propietarios</h3>
-        <p style="font-size:.85rem;color:#64748b">${state.propietarios.length} clientes registrados en base de datos.</p>
-      </div></div>
-      <div class="card"><div class="card-body">
-        <span class="badge b-warn">Segmento 2</span>
-        <h3 style="margin:8px 0 4px">Vacunas por Renovar</h3>
-        <p style="font-size:.85rem;color:#64748b">${state.mascotas.filter(m => !m.vacunas_al_dia).length} pacientes con esquema pendiente.</p>
-      </div></div>
-      <div class="card"><div class="card-body">
-        <span class="badge b-info">Segmento 3</span>
-        <h3 style="margin:8px 0 4px">Pacientes Caninos / Felinos</h3>
-        <p style="font-size:.85rem;color:#64748b">${state.mascotas.filter(m => m.especie==="Perro").length} perros · ${state.mascotas.filter(m => m.especie==="Gato").length} gatos.</p>
-      </div></div>
+    <div class="kpi-grid">
+      <div class="kpi-card"><div><div class="kpi-label">Base Total Propietarios</div><div class="kpi-val">${segCount("Todos")}</div></div><div class="kpi-ico" style="background:#ccfbf1;color:#0f766e"><i data-lucide="users"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Tutores de Caninos</div><div class="kpi-val">${segCount("Perros")}</div></div><div class="kpi-ico" style="background:#dbeafe;color:#1d4ed8"><i data-lucide="dog"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Tutores de Felinos</div><div class="kpi-val">${segCount("Gatos")}</div></div><div class="kpi-ico" style="background:#ede9fe;color:#6d28d9"><i data-lucide="cat"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Pacientes Vacunas Pendientes</div><div class="kpi-val">${segCount("Vacunas Vencidas")}</div></div><div class="kpi-ico" style="background:#fef3c7;color:#b45309"><i data-lucide="syringe"></i></div></div>
     </div>
 
-    <div class="card">
-      <div class="card-head"><span class="card-title">Campañas Creadas (${state.campanas.length})</span></div>
-      <div class="tbl-wrap"><table class="saas-tbl">
-        <thead><tr><th>Campaña</th><th>Canal</th><th>Segmento</th><th>Destinatarios</th><th>Estado</th><th>Fecha</th></tr></thead>
-        <tbody>
-          ${state.campanas.map(c => `<tr>
-            <td><strong>${esc(c.nombre)}</strong><div style="font-size:.77rem;color:#64748b">${esc((c.mensaje||"").slice(0,90))}</div></td>
-            <td>${esc(c.canal)}</td>
-            <td>${esc(c.segmento)}</td>
-            <td>${c.total_destinatarios || 0}</td>
-            <td><span class="badge b-ok">${esc(c.estado)}</span></td>
-            <td>${fecha(c.creado_en)}</td>
-          </tr>`).join("") || `<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748b">Aún no has creado campañas de fidelización.</td></tr>`}
-        </tbody>
-      </table></div>
-    </div>
+    <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
+      <thead><tr><th>Campaña</th><th>Segmento</th><th>Canal</th><th>Mensaje</th><th>Estado</th><th></th></tr></thead>
+      <tbody>
+        ${state.campanas.map(c => `<tr>
+          <td><strong>${esc(c.nombre)}</strong></td>
+          <td><span class="badge b-info">${esc(c.segmento)} (${segCount(c.segmento)})</span></td>
+          <td>${esc(c.canal)}</td>
+          <td style="max-width:340px;font-size:.82rem">${esc(c.mensaje)}</td>
+          <td><span class="badge b-ok">${esc(c.estado)}</span></td>
+          <td><button class="btn sm pel" onclick="delCampana('${c.id}')">Quitar</button></td>
+        </tr>`).join("") || `<tr><td colspan="6" style="text-align:center;padding:24px;color:#64748b">Aún no has creado campañas de fidelización.</td></tr>`}
+      </tbody>
+    </table></div></div>
   `;
 }
 
 function openCampanaModal(){
   openModal({
-    title: "Crear Campaña de Fidelización",
+    title: "Crear Campaña de Marketing / Prevención",
     bodyHTML: `
       <form id="f-camp" class="form-grid">
-        <div class="full"><label>Nombre de la Campaña *</label><input name="nombre" required placeholder="Ej. Jornada de Vacunación Antirrábica"></div>
+        <div class="full"><label>Nombre de la Campaña *</label><input name="nombre" required placeholder="Ej. Jornada de Vacunación Antirrábica, Descuento Profilaxis"></div>
+        <div><label>Segmento Objetivo</label><select name="segmento"><option>Todos</option><option>Perros</option><option>Gatos</option><option>Vacunas Vencidas</option></select></div>
         <div><label>Canal</label><select name="canal"><option>WhatsApp</option><option>Correo Electrónico</option><option>SMS</option></select></div>
-        <div><label>Segmento Objetivo</label><select name="segmento"><option>Todos los propietarios</option><option>Vacunas pendientes</option><option>Solo Perros</option><option>Solo Gatos</option></select></div>
-        <div class="full"><label>Mensaje Promocional *</label><textarea name="mensaje" required placeholder="Hola {propietario}, aprovecha nuestro 15% de descuento en chequeo preventivo para {mascota}…"></textarea></div>
+        <div class="full"><label>Plantilla del Mensaje *</label><textarea name="mensaje" required>Hola {propietario}, en ${state.config.nombre_clinica} tenemos una campaña especial de salud preventiva para {mascota}. ¡Agenda tu turno hoy!</textarea></div>
       </form>
     `,
-    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-camp" class="btn pri">Guardar y Programar</button>`
+    footHTML: `<button type="button" class="btn" onclick="closeModal()">Cancelar</button><button type="submit" form="f-camp" class="btn pri">Guardar y Lanzar</button>`
   });
   $("f-camp").onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
     await db.insert("campanas_marketing", {
       nombre: fd.get("nombre").trim(),
-      canal: fd.get("canal"),
       segmento: fd.get("segmento"),
+      canal: fd.get("canal"),
       mensaje: fd.get("mensaje").trim(),
-      total_destinatarios: state.propietarios.length,
       estado: "Enviada"
     });
     closeModal(); await syncAllData(); renderSaas(); toast("Campaña registrada.");
   };
 }
+async function delCampana(id){ await db.remove("campanas_marketing", id); await syncAllData(); renderSaas(); }
 
-/* ============ 13. INFORMES Y ESTADÍSTICAS ============ */
+/* ============ 15. INFORMES Y ESTADÍSTICAS ============ */
 function viewInformes(){
-  const validSales = state.ventas.filter(v => v.estado_pago !== "Anulada");
-  const totalVentas = validSales.reduce((s, v) => s + Number(v.total || 0), 0);
-  const ticketProm = validSales.length ? totalVentas / validSales.length : 0;
+  const totalVentas = state.ventas.reduce((s,v) => s + Number(v.total||0), 0);
+  const valorInventario = state.productos.reduce((s,p) => s + Number(p.existencias||0) * Number(p.precio_compra||0), 0);
+  const pvpInventario = state.productos.reduce((s,p) => s + Number(p.existencias||0) * Number(p.precio_venta||0), 0);
 
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Informes y Estadísticas</h1><p class="page-sub">Reportes ejecutivos, exportación CSV y métricas de rendimiento clínico</p></div>
+      <div><h1 class="page-title">Informes, Estadísticas y Exportación</h1><p class="page-sub">Reportes ejecutivos descargables en CSV/Excel para contabilidad y gestión clínica</p></div>
       <div class="fila">
-        <button class="btn" onclick="exportCSV('mascotas')"><i data-lucide="download"></i> CSV Mascotas</button>
-        <button class="btn" onclick="exportCSV('ventas')"><i data-lucide="download"></i> CSV Ventas</button>
-        <button class="btn" onclick="exportCSV('inventario')"><i data-lucide="download"></i> CSV Inventario</button>
-        <button class="btn pri" onclick="window.print()"><i data-lucide="printer"></i> Imprimir Reporte</button>
+        <button class="btn" onclick="exportCSV('mascotas')"><i data-lucide="download"></i> Exportar Mascotas</button>
+        <button class="btn" onclick="exportCSV('ventas')"><i data-lucide="download"></i> Exportar Ventas</button>
+        <button class="btn pri" onclick="exportCSV('inventario')"><i data-lucide="download"></i> Exportar Inventario</button>
       </div>
     </div>
 
     <div class="kpi-grid">
-      <div class="kpi-card"><div><div class="kpi-label">Ingresos Totales</div><div class="kpi-val">${money(totalVentas)}</div></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Ticket Promedio</div><div class="kpi-val">${money(ticketProm)}</div></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Total Consultas</div><div class="kpi-val">${state.consultas.length}</div></div></div>
-      <div class="kpi-card"><div><div class="kpi-label">Vacunas Aplicadas</div><div class="kpi-val">${state.vacunas.length}</div></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Facturación Histórica Total</div><div class="kpi-val">${money(totalVentas)}</div></div><div class="kpi-ico" style="background:#dcfce7;color:#15803d"><i data-lucide="dollar-sign"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Costo de Inventario Actual</div><div class="kpi-val">${money(valorInventario)}</div></div><div class="kpi-ico" style="background:#dbeafe;color:#1d4ed8"><i data-lucide="package"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Valor Venta Inventario</div><div class="kpi-val">${money(pvpInventario)}</div></div><div class="kpi-ico" style="background:#ccfbf1;color:#0f766e"><i data-lucide="trending-up"></i></div></div>
+      <div class="kpi-card"><div><div class="kpi-label">Total Atenciones Clínicas</div><div class="kpi-val">${state.consultas.length + state.vacunas.length + state.cirugias.length}</div></div><div class="kpi-ico" style="background:#ede9fe;color:#6d28d9"><i data-lucide="activity"></i></div></div>
     </div>
 
     <div class="grid-2">
       <div class="card">
-        <div class="card-head"><span class="card-title">Atenciones por Veterinario</span></div>
+        <div class="card-head"><span class="card-title">Productividad por Veterinario</span></div>
         <div class="tbl-wrap"><table class="saas-tbl">
-          <thead><tr><th>Veterinario</th><th>Consultas</th><th>Citas Agendadas</th></tr></thead>
+          <thead><tr><th>Profesional</th><th>Consultas</th><th>Vacunas</th><th>Cirugías</th></tr></thead>
           <tbody>
             ${state.perfiles.map(u => `<tr>
               <td><strong>${esc(u.nombre)}</strong></td>
               <td>${state.consultas.filter(c => c.veterinario === u.nombre).length}</td>
-              <td>${state.citas.filter(c => c.veterinario_nombre === u.nombre).length}</td>
+              <td>${state.vacunas.filter(v => v.veterinario === u.nombre).length}</td>
+              <td>${state.cirugias.filter(cx => cx.veterinario === u.nombre).length}</td>
             </tr>`).join("")}
           </tbody>
         </table></div>
       </div>
 
       <div class="card">
-        <div class="card-head"><span class="card-title">Resumen de Ventas por Método de Pago</span></div>
-        <div class="tbl-wrap"><table class="saas-tbl">
-          <thead><tr><th>Método</th><th>Transacciones</th><th>Monto Total</th></tr></thead>
-          <tbody>
-            ${Array.from(new Set(validSales.map(v => v.metodo_pago))).map(mp => {
-              const rows = validSales.filter(v => v.metodo_pago === mp);
-              return `<tr><td><strong>${esc(mp)}</strong></td><td>${rows.length}</td><td><strong>${money(rows.reduce((s,r)=>s+Number(r.total||0),0))}</strong></td></tr>`;
-            }).join("") || `<tr><td colspan="3">Sin datos de ventas.</td></tr>`}
-          </tbody>
-        </table></div>
+        <div class="card-head"><span class="card-title">Resumen de Servicios y Diagnósticos</span></div>
+        <div class="card-body" style="display:grid;gap:10px;font-size:.9rem">
+          <div style="display:flex;justify-content:space-between"><span>Consultas Médicas:</span><strong>${state.consultas.length}</strong></div>
+          <div style="display:flex;justify-content:space-between"><span>Vacunas Aplicadas:</span><strong>${state.vacunas.length}</strong></div>
+          <div style="display:flex;justify-content:space-between"><span>Desparasitaciones:</span><strong>${state.desparasitaciones.length}</strong></div>
+          <div style="display:flex;justify-content:space-between"><span>Cirugías Realizadas:</span><strong>${state.cirugias.length}</strong></div>
+          <div style="display:flex;justify-content:space-between"><span>Exámenes e Imágenes:</span><strong>${state.examenes.length}</strong></div>
+          <div style="display:flex;justify-content:space-between"><span>Hospitalizaciones:</span><strong>${state.hospitalizaciones.length}</strong></div>
+        </div>
       </div>
     </div>
   `;
 }
 
-function exportCSV(type){
-  let rows = [];
-  if (type === "mascotas"){
-    rows = [["Nombre","Especie","Raza","Sexo","Peso_kg","NFC_UID","Propietario","Telefono","Email"],
-      ...state.mascotas.map(m => [m.nombre, m.especie, m.raza||"", m.sexo||"", m.peso_kg||"", getPetNfcUid(m), m.duenio_nombre||"", m.duenio_telefono||"", m.duenio_email||""])];
-  } else if (type === "ventas"){
-    rows = [["Numero","Fecha","Cliente","Mascota","Metodo","Subtotal","Impuestos","Total","Estado"],
-      ...state.ventas.map(v => [v.numero_venta, v.creado_en, v.cliente_nombre, v.mascota_nombre||"", v.metodo_pago, v.subtotal, v.impuestos, v.total, v.estado_pago])];
-  } else {
-    rows = [["Codigo","Producto","Categoria","Existencias","Minimo","Precio_Compra","Precio_Venta"],
-      ...state.productos.map(p => [p.codigo||"", p.nombre, p.categoria, p.existencias, p.stock_minimo, p.precio_compra, p.precio_venta])];
-  }
-  const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g,'""')}"`).join(",")).join("\n");
+function exportCSV(kind){
+  const rows = state[kind] || [];
+  if (!rows.length) return toast("No hay datos para exportar.", true);
+  const keys = Object.keys(rows[0]).filter(k => typeof rows[0][k] !== "object" || rows[0][k] === null);
+  const csv = [
+    keys.join(","),
+    ...rows.map(r => keys.map(k => `"${String(r[k] ?? "").replace(/"/g, '""')}"`).join(","))
+  ].join("\n");
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], {type: "text/csv;charset=utf-8;"}));
-  a.download = `VEXAVET_${type}_${hoy()}.csv`;
+  a.download = `vexavet_${kind}_${hoy()}.csv`;
   a.click();
+  toast(`Archivo vexavet_${kind}_${hoy()}.csv descargado.`);
 }
 
-/* ============ 13B. IMPORTADOR MASIVO EXCEL / CSV (OKVET U OTROS) ============ */
+/* ============ 16. IMPORTADOR MASIVO EXCEL / CSV ============ */
+let importPreviewRows = [], importTarget = "mascotas";
 function viewImportador(){
   if (!isAdmin()){ viewDashboard(); return; }
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Importador Masivo desde Excel o CSV</h1><p class="page-sub">Migra pacientes, propietarios e inventario desde OkVet u hojas de cálculo en segundos</p></div>
+      <div><h1 class="page-title">Importación Masiva desde Excel / CSV</h1><p class="page-sub">Migra tus clientes, pacientes o inventario desde otro sistema en segundos</p></div>
+      <div class="fila">
+        <button class="btn" onclick="downloadTemplate('mascotas')"><i data-lucide="download"></i> Plantilla Mascotas</button>
+        <button class="btn" onclick="downloadTemplate('propietarios')"><i data-lucide="download"></i> Plantilla Propietarios</button>
+        <button class="btn" onclick="downloadTemplate('productos')"><i data-lucide="download"></i> Plantilla Inventario</button>
+      </div>
     </div>
 
-    <div class="grid-2">
-      <div class="card">
-        <div class="card-head"><span class="card-title">Subir Archivo Excel (.xlsx / .xls / .csv)</span></div>
-        <div class="card-body" style="display:grid;gap:14px">
+    <div class="card">
+      <div class="card-body" style="display:grid;gap:14px">
+        <div class="form-grid">
           <div>
-            <label>1. Tipo de datos a importar *</label>
-            <select id="imp-tipo">
-              <option value="mascotas">Mascotas y Propietarios (Clientes + Pacientes)</option>
-              <option value="inventario">Productos e Inventario de Farmacia</option>
+            <label>1. Módulo de destino</label>
+            <select id="imp-target">
+              <option value="mascotas" ${importTarget==="mascotas"?"selected":""}>Mascotas / Pacientes</option>
+              <option value="propietarios" ${importTarget==="propietarios"?"selected":""}>Propietarios / Clientes</option>
+              <option value="productos" ${importTarget==="productos"?"selected":""}>Inventario / Productos</option>
             </select>
           </div>
           <div>
-            <label>2. Selecciona el archivo Excel o CSV *</label>
+            <label>2. Selecciona archivo (.xlsx, .xls, .csv)</label>
             <input type="file" id="imp-file" accept=".xlsx,.xls,.csv">
           </div>
-          <div style="font-size:.82rem;color:#475569;background:#f8fafc;padding:12px;border-radius:10px;border:1px solid #e2e8f0">
-            <strong>Columnas reconocidas automáticamente:</strong>
-            <ul style="margin:6px 0 0;padding-left:18px">
-              <li><strong>Mascotas:</strong> <code>Nombre</code>, <code>Especie</code>, <code>Raza</code>, <code>Sexo</code>, <code>Peso</code>, <code>Propietario</code> (o <code>Cliente</code>), <code>Telefono</code>, <code>Email</code>, <code>Microchip</code>.</li>
-              <li><strong>Inventario:</strong> <code>Codigo</code>, <code>Nombre</code> (o <code>Producto</code>), <code>Categoria</code>, <code>Existencias</code> (o <code>Stock</code>), <code>Precio_Compra</code>, <code>Precio_Venta</code> (o <code>Precio</code>).</li>
-            </ul>
-          </div>
         </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head"><span class="card-title">Vista Previa y Confirmación</span></div>
-        <div class="card-body" id="imp-preview">
-          <p style="color:#64748b">Selecciona un archivo para previsualizar las filas antes de guardarlas en tu clínica.</p>
-        </div>
+        <div id="imp-preview"></div>
       </div>
     </div>
   `;
 
+  $("imp-target").onchange = e => { importTarget = e.target.value; };
   $("imp-file").onchange = async e => {
-    const file = e.target.files[0];
-    if (!file || !window.XLSX) return;
-    const buf = await file.arrayBuffer();
-    const wb = XLSX.read(buf, { type: "array" });
+    const f = e.target.files[0];
+    if (!f || !window.XLSX) return;
+    const buf = await f.arrayBuffer();
+    const wb = XLSX.read(buf);
     const ws = wb.Sheets[wb.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json(ws, { defval: "" });
-    if (!rows.length){
-      $("imp-preview").innerHTML = `<p class="err">El archivo está vacío.</p>`;
-      return;
-    }
-    const tipo = $("imp-tipo").value;
-    $("imp-preview").innerHTML = `
-      <p><strong>${rows.length} filas detectadas</strong> listas para importar como <strong>${tipo === "mascotas" ? "Mascotas/Propietarios" : "Inventario"}</strong>.</p>
-      <div class="tbl-wrap" style="max-height:240px;margin-bottom:14px">
-        <table class="saas-tbl">
-          <thead><tr>${Object.keys(rows[0]).slice(0,5).map(k => `<th>${esc(k)}</th>`).join("")}</tr></thead>
-          <tbody>${rows.slice(0,5).map(r => `<tr>${Object.values(r).slice(0,5).map(v => `<td>${esc(v)}</td>`).join("")}</tr>`).join("")}</tbody>
-        </table>
-      </div>
-      <button class="btn pri" id="imp-run"><i data-lucide="upload"></i> Confirmar e Importar ${rows.length} Registros</button>
-    `;
-    icons();
-
-    $("imp-run").onclick = async () => {
-      $("imp-run").disabled = true;
-      $("imp-run").textContent = "Importando...";
-      let okCount = 0;
-      const pick = (obj, keys) => {
-        for (const k of Object.keys(obj)){
-          if (keys.includes(k.trim().toLowerCase())) return String(obj[k]).trim();
-        }
-        return "";
-      };
-
-      for (const r of rows){
-        if (tipo === "mascotas"){
-          const nombre = pick(r, ["nombre","mascota","paciente"]);
-          if (!nombre) continue;
-          await db.insert("mascotas", {
-            nombre,
-            especie: pick(r, ["especie"]) || "Perro",
-            raza: pick(r, ["raza"]) || null,
-            sexo: pick(r, ["sexo","genero"]) || null,
-            peso_kg: Number(pick(r, ["peso","peso_kg"])) || null,
-            microchip: pick(r, ["microchip","chip"]) || null,
-            duenio_nombre: pick(r, ["propietario","cliente","duenio","dueño","tutor"]) || null,
-            duenio_telefono: pick(r, ["telefono","teléfono","celular","whatsapp"]) || null,
-            duenio_email: pick(r, ["email","correo"]) || null,
-            vacunas_al_dia: true
-          });
-          okCount++;
-        } else {
-          const nombre = pick(r, ["nombre","producto","articulo","item"]);
-          if (!nombre) continue;
-          await db.insert("productos", {
-            codigo: pick(r, ["codigo","código","sku"]) || null,
-            nombre,
-            categoria: pick(r, ["categoria","categoría"]) || "General",
-            existencias: Number(pick(r, ["existencias","stock","cantidad"])) || 0,
-            precio_compra: Number(pick(r, ["precio_compra","costo"])) || 0,
-            precio_venta: Number(pick(r, ["precio_venta","precio","valor"])) || 0,
-            stock_minimo: 5
-          });
-          okCount++;
-        }
-      }
-      log("Importación masiva Excel/CSV", tipo, `${okCount} registros`);
-      await syncAllData();
-      renderSaas();
-      toast(`¡Importación completada! ${okCount} registros agregados.`);
-    };
+    importPreviewRows = XLSX.utils.sheet_to_json(ws, {defval: ""});
+    renderImportPreview();
   };
 }
 
-/* ============ 14. USUARIOS Y ROLES ============ */
+function renderImportPreview(){
+  const box = $("imp-preview");
+  if (!importPreviewRows.length){ box.innerHTML = `<p style="color:#dc2626">El archivo está vacío.</p>`; return; }
+  const cols = Object.keys(importPreviewRows[0]);
+  box.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <strong>Vista previa: ${importPreviewRows.length} registros listos para importar a ${importTarget}</strong>
+      <button class="btn pri" id="imp-run"><i data-lucide="upload"></i> Confirmar e Importar Todo</button>
+    </div>
+    <div class="tbl-wrap"><table class="saas-tbl">
+      <thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+      <tbody>${importPreviewRows.slice(0,8).map(r => `<tr>${cols.map(c => `<td>${esc(r[c])}</td>`).join("")}</tr>`).join("")}</tbody>
+    </table></div>
+  `;
+  icons();
+  $("imp-run").onclick = async () => {
+    $("imp-run").disabled = true;
+    let ok = 0;
+    for (const r of importPreviewRows){
+      try {
+        if (importTarget === "mascotas" && r.nombre){
+          await db.insert("mascotas", {
+            nombre: String(r.nombre).trim(),
+            especie: String(r.especie || "Perro").trim(),
+            raza: String(r.raza || "").trim() || null,
+            sexo: String(r.sexo || "").trim() || null,
+            peso_kg: r.peso_kg ? Number(r.peso_kg) : null,
+            duenio_nombre: String(r.duenio_nombre || r.propietario || "").trim() || null,
+            duenio_telefono: String(r.duenio_telefono || r.telefono || "").trim() || null
+          });
+          ok++;
+        } else if (importTarget === "propietarios" && r.nombre){
+          await db.insert("propietarios", {
+            nombre: String(r.nombre).trim(),
+            identificacion: String(r.identificacion || "").trim() || null,
+            telefono: String(r.telefono || "").trim() || null,
+            email: String(r.email || "").trim() || null,
+            direccion: String(r.direccion || "").trim() || null
+          });
+          ok++;
+        } else if (importTarget === "productos" && r.nombre){
+          await db.insert("productos", {
+            codigo: String(r.codigo || "").trim() || null,
+            nombre: String(r.nombre).trim(),
+            categoria: String(r.categoria || "General").trim(),
+            precio_compra: Number(r.precio_compra || 0),
+            precio_venta: Number(r.precio_venta || 0),
+            existencias: Number(r.existencias || 0),
+            stock_minimo: Number(r.stock_minimo || 5)
+          });
+          ok++;
+        }
+      } catch {}
+    }
+    log("Importación masiva", importTarget, `${ok} registros`);
+    importPreviewRows = [];
+    await syncAllData(); renderSaas();
+    toast(`Importación completada: ${ok} registros creados.`);
+  };
+}
+
+function downloadTemplate(kind){
+  const templates = {
+    mascotas: [{nombre:"Max",especie:"Perro",raza:"Labrador",sexo:"Macho",peso_kg:28.5,duenio_nombre:"Juan Pérez",duenio_telefono:"0991234567"}],
+    propietarios: [{nombre:"Juan Pérez",identificacion:"1300000001",telefono:"0991234567",email:"juan@ejemplo.com",direccion:"Av. Manabí"}],
+    productos: [{codigo:"VAC-01",nombre:"Vacuna Séxtuple Canina",categoria:"Vacuna",precio_compra:6.5,precio_venta:18.0,existencias:25,stock_minimo:5}]
+  };
+  const ws = XLSX.utils.json_to_sheet(templates[kind]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Plantilla");
+  XLSX.writeFile(wb, `plantilla_vexavet_${kind}.xlsx`);
+}
+
+/* ============ 17. USUARIOS Y ROLES ============ */
+let editId = null;
 function viewUsuarios(){
   if (!isAdmin()){ viewDashboard(); return; }
-  const roleOptions = isSuperAdmin()
-    ? `<option value="veterinario">Veterinario / Recepción</option><option value="administrador">Administrador de Clínica</option><option value="super_admin">Super Admin Vexavet</option>`
-    : `<option value="veterinario">Veterinario / Recepción</option><option value="administrador">Administrador de Clínica</option>`;
-
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Usuarios, Roles y Permisos</h1><p class="page-sub">Control de acceso del equipo veterinario y administrativo</p></div>
+      <div><h1 class="page-title">Usuarios, Veterinarios y Permisos</h1><p class="page-sub">Administración de cuentas del personal de ${esc(state.config.nombre_clinica)}</p></div>
     </div>
 
-    <div class="grid-2" style="align-items:start">
-      <div class="card">
-        <div class="card-head"><span class="card-title">Crear Nueva Cuenta</span></div>
-        <div class="card-body">
-          <form id="fu" style="display:grid;gap:12px">
-            <div><label>Usuario *</label><input name="usuario" required pattern="[a-zA-Z0-9._-]{3,30}" autocapitalize="none" placeholder="ej. dra.camila"></div>
-            <div><label>Nombre completo *</label><input name="nombre" required placeholder="Dra. Camila Torres"></div>
-            <div><label>Rol *</label><select name="rol">${roleOptions}</select></div>
-            <div><label>Contraseña temporal (mín. 6) *</label><input name="clave" type="password" required minlength="6" autocomplete="new-password"></div>
-            <button class="btn pri" id="u-crear"><i data-lucide="user-plus"></i> Crear Usuario</button>
-          </form>
-        </div>
+    <div class="card" style="margin-bottom:18px">
+      <div class="card-head"><span class="card-title">Crear Nuevo Usuario del Personal</span></div>
+      <div class="card-body">
+        <form id="f-new-user" class="form-grid">
+          <div><label>Usuario (login) *</label><input name="usuario" required pattern="[a-zA-Z0-9._-]{3,30}" autocapitalize="none" placeholder="ej. dra.ana"></div>
+          <div><label>Nombre Completo *</label><input name="nombre" required placeholder="Dra. Ana Gómez"></div>
+          <div><label>Contraseña *</label><input type="password" name="password" minlength="6" required></div>
+          <div><label>Rol</label><select name="rol">
+            <option value="${ROL_VET}">Veterinario / Recepción</option>
+            <option value="${ROL_ADMIN}">Administrador de Clínica</option>
+          </select></div>
+          <div class="full"><button class="btn pri" id="nu-btn"><i data-lucide="user-plus"></i> Crear Usuario</button></div>
+        </form>
       </div>
+    </div>
 
-      <div class="card">
-        <div class="card-head"><span class="card-title">Personal Registrado (${state.perfiles.length})</span></div>
-        <div class="tbl-wrap"><table class="saas-tbl">
-          <thead><tr><th>Usuario</th><th>Nombre</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead>
-          <tbody>
-            ${state.perfiles.map(p => {
-              const yo = p.id === perfil.id;
-              return `<tr>
-                <td>
-                  <div style="display:flex;align-items:center;gap:9px">
-                    <span class="user-ava" style="width:30px;height:30px;font-size:.76rem">${userAvatarHTML(p)}</span>
-                    <strong>${esc(p.usuario || p.email || "")}</strong>
+    <div class="card">
+      <div class="card-head"><span class="card-title">Personal Registrado (${state.perfiles.length})</span></div>
+      <div class="tbl-wrap"><table class="saas-tbl">
+        <thead><tr><th>Nombre</th><th>Usuario</th><th>Rol</th><th>Estado</th><th>Acciones</th></tr></thead>
+        <tbody>
+          ${state.perfiles.map(u => {
+            const esYo = u.id === perfil.id;
+            const roleLabel = u.rol === ROL_SUPER ? "Super Admin" : u.rol === ROL_ADMIN ? "Administrador" : "Veterinario";
+            return `<tr>
+              <td><div style="display:flex;align-items:center;gap:10px"><div class="pet-ava" style="width:36px;height:36px;font-size:.9rem">${userAvatarHTML(u)}</div><strong>${esc(u.nombre)}</strong></div></td>
+              <td>${esc(u.usuario || "—")}</td>
+              <td><span class="badge ${u.rol===ROL_SUPER?"b-err":u.rol===ROL_ADMIN?"b-info":"b-teal"}">${roleLabel}</span></td>
+              <td><span class="badge ${u.activo?"b-ok":"b-err"}">${u.activo?"Activo":"Bloqueado"}</span></td>
+              <td>
+                ${esYo ? `<span class="badge b-gray">Tu cuenta</span>` : `
+                  <div class="fila">
+                    <button class="btn sm" onclick="openEditUser('${u.id}')">Editar</button>
+                    <button class="btn sm" onclick="toggleUserActive('${u.id}', ${!u.activo})">${u.activo?"Bloquear":"Activar"}</button>
+                    <button class="btn sm pel" onclick="deleteUser('${u.id}')">Eliminar</button>
                   </div>
-                </td>
-                <td>${esc(p.nombre)}${yo ? " <em>(tú)</em>" : ""}</td>
-                <td><span class="badge ${p.rol===ROL_SUPER?"b-err":p.rol===ROL_ADMIN?"b-info":"b-teal"}">${esc(p.rol)}</span></td>
-                <td><span class="badge ${p.activo?"b-ok":"b-err"}">${p.activo?"Activo":"Bloqueado"}</span></td>
-                <td>
-                  ${yo ? "" : `<div class="fila">
-                    <button class="btn sm" onclick='openEditUser(${JSON.stringify(p).replace(/'/g,"&#39;")})'>Editar</button>
-                    <button class="btn sm ${p.activo?"pel":"verde"}" onclick="toggleUser('${p.id}',${!p.activo})">${p.activo?"Bloquear":"Activar"}</button>
-                    <button class="btn sm pel" onclick="delUser('${p.id}','${esc(p.usuario||"")}')">Eliminar</button>
-                  </div>`}
-                </td>
-              </tr>`;
-            }).join("")}
-          </tbody>
-        </table></div>
-      </div>
+                `}
+              </td>
+            </tr>`;
+          }).join("")}
+        </tbody>
+      </table></div>
     </div>
   `;
-  ojos($("workspace"));
-  icons();
 
-  $("fu").onsubmit = async e => {
+  $("f-new-user").onsubmit = async e => {
     e.preventDefault();
-    const f = new FormData(e.target);
-    $("u-crear").disabled = true;
-    const { error } = await sb.rpc("admin_crear_usuario", {
-      p_usuario: f.get("usuario"),
-      p_clave: f.get("clave"),
-      p_nombre: f.get("nombre"),
-      p_rol: f.get("rol"),
+    $("nu-btn").disabled = true;
+    const fd = new FormData(e.target);
+    const u = fd.get("usuario").trim();
+    const { error } = await sb.rpc("crear_usuario_admin", {
+      p_usuario: u,
+      p_password: fd.get("password"),
+      p_nombre: fd.get("nombre").trim(),
+      p_rol: fd.get("rol"),
       p_clinica_id: activeClinicaId()
     });
-    $("u-crear").disabled = false;
-    if (error) return toast("No se pudo crear el usuario: " + error.message, true);
+    $("nu-btn").disabled = false;
+    if (error) return toast(error.message.includes("duplicate") ? "Ese usuario ya existe." : error.message, true);
+    log("Creó usuario", "perfiles", u);
     e.target.reset();
-    toast("Usuario creado.");
-    await log("Creó usuario", "perfiles", f.get("usuario"));
-    await syncAllData(); renderSaas();
+    await syncAllData(); renderSaas(); toast("Usuario creado correctamente.");
   };
 }
 
-let editando = null;
-let editUserPendingPhoto = undefined;
-function refreshEditUserAvatar(){
-  const previewUrl = editUserPendingPhoto !== undefined ? editUserPendingPhoto : getUserFoto(editando);
-  const name = editando?.nombre || editando?.usuario || "U";
-  $("eu-ava-prev").innerHTML = previewUrl ? `<img src="${esc(previewUrl)}" alt="${esc(name)}">` : esc(name[0].toUpperCase());
-  $("eu-foto-del").hidden = !previewUrl;
+function refreshEditUserAvatar(u){
+  const url = getUserFoto(u);
+  $("eu-ava-prev").innerHTML = userAvatarHTML(u);
+  $("eu-foto-del").hidden = !url;
 }
-function openEditUser(p){
-  editando = p;
-  editUserPendingPhoto = undefined;
-  $("e-u").value = p.usuario || "";
-  $("e-n").value = p.nombre;
-  $("e-r").innerHTML = isSuperAdmin()
-    ? `<option value="veterinario">Veterinario</option><option value="administrador">Administrador</option><option value="super_admin">Super Admin</option>`
-    : `<option value="veterinario">Veterinario</option><option value="administrador">Administrador</option>`;
-  $("e-r").value = p.rol;
+function openEditUser(id){
+  const u = state.perfiles.find(x => x.id === id);
+  if (!u) return;
+  editId = id;
+  $("e-u").value = u.usuario || "";
+  $("e-n").value = u.nombre;
+  const rSel = $("e-r");
+  rSel.innerHTML = u.rol === ROL_SUPER
+    ? `<option value="${ROL_SUPER}" selected>Super Admin</option>`
+    : `<option value="${ROL_VET}">Veterinario / Recepción</option><option value="${ROL_ADMIN}">Administrador de Clínica</option>`;
+  rSel.value = u.rol;
+  rSel.disabled = u.rol === ROL_SUPER;
   $("e-p").value = "";
-  refreshEditUserAvatar();
+  refreshEditUserAvatar(u);
   $("dlg-editar").showModal();
   icons();
 }
 $("eu-foto-file").onchange = async e => {
   const f = e.target.files[0];
-  if (!f) return;
+  if (!f || !editId) return;
+  const u = state.perfiles.find(x => x.id === editId);
   try {
-    editUserPendingPhoto = await uploadBrandingOrAvatar(f, "perfiles", 400, false);
-    refreshEditUserAvatar();
-    toast("Foto lista. Pulsa 'Guardar cambios' para confirmar.");
-  } catch { toast("No se pudo procesar la imagen.", true); }
+    const url = await uploadBrandingOrAvatar(f, "perfiles", 400, false);
+    await saveUserPhoto(editId, url);
+    if (u) refreshEditUserAvatar(u);
+    log("Actualizó foto de usuario", "perfiles", u?.usuario || editId);
+    toast("Foto de usuario actualizada.");
+    renderSaas();
+  } catch { toast("No se pudo procesar la foto.", true); }
   e.target.value = "";
 };
-$("eu-foto-del").onclick = () => {
-  editUserPendingPhoto = "";
-  refreshEditUserAvatar();
+$("eu-foto-del").onclick = async () => {
+  if (!editId || !confirm("¿Eliminar la foto de este usuario?")) return;
+  const u = state.perfiles.find(x => x.id === editId);
+  await saveUserPhoto(editId, "");
+  if (u) refreshEditUserAvatar(u);
+  toast("Foto eliminada.");
+  renderSaas();
 };
 $("e-x").onclick = () => $("dlg-editar").close();
-$("fe").onsubmit = async e => {
+$("fe").addEventListener("submit", async e => {
   e.preventDefault();
-  const { error } = await sb.rpc("admin_editar_usuario", {
-    p_id: editando.id,
-    p_usuario: $("e-u").value.trim(),
-    p_nombre: $("e-n").value.trim(),
-    p_rol: $("e-r").value,
-    p_clave: $("e-p").value
+  const { error } = await sb.rpc("editar_usuario_admin", {
+    p_id: editId, p_usuario: $("e-u").value.trim(),
+    p_nombre: $("e-n").value.trim(), p_rol: $("e-r").value, p_password: $("e-p").value || null
   });
-  if (error) return toast("No se pudo guardar: " + error.message, true);
-  if (editUserPendingPhoto !== undefined){
-    await saveUserPhoto(editando.id, editUserPendingPhoto);
-  }
-  await log("Editó usuario", "perfiles", $("e-u").value.trim());
+  if (error) return toast(error.message.includes("duplicate") ? "Ese usuario ya existe." : error.message, true);
+  log("Editó usuario", "perfiles", $("e-u").value.trim());
   $("dlg-editar").close();
-  toast("Usuario actualizado.");
-  await syncAllData(); renderSaas();
-};
-async function toggleUser(id, activo){
-  const { error } = await sb.rpc("admin_cambiar_estado", {p_id: id, p_activo: activo});
-  if (error) return toast("Error: " + error.message, true);
-  await log(activo ? "Activó usuario" : "Bloqueó usuario", "perfiles", id);
-  await syncAllData(); renderSaas();
+  await syncAllData(); renderSaas(); toast("Usuario actualizado.");
+});
+async function toggleUserActive(id, activo){
+  await sb.from("perfiles").update({activo}).eq("id", id);
+  log(activo ? "Activó usuario" : "Bloqueó usuario", "perfiles", id);
+  await syncAllData(); renderSaas(); toast("Estado actualizado.");
 }
-async function delUser(id, usuario){
-  if (!confirm(`¿Eliminar definitivamente la cuenta ${usuario}?`)) return;
-  const { error } = await sb.rpc("admin_eliminar_usuario", {p_id: id});
-  if (error) return toast("Error: " + error.message, true);
-  await log("Eliminó usuario", "perfiles", usuario);
+async function deleteUser(id){
+  if (!confirm("¿Eliminar este usuario definitivamente?")) return;
+  const { error } = await sb.rpc("eliminar_usuario_admin", {p_id: id});
+  if (error) return toast("Error al eliminar usuario.", true);
+  log("Eliminó usuario", "perfiles", id);
   await syncAllData(); renderSaas(); toast("Usuario eliminado.");
 }
 
-/* ============ 15. CONFIGURACIÓN GENERAL Y PERSONALIZACIÓN ============ */
+/* ============ 18. CONFIGURACIÓN DE LA CLÍNICA E IDENTIDAD VISUAL ============ */
 function viewConfiguracion(){
   if (!isAdmin()){ viewDashboard(); return; }
   const c = state.config;
-  const logoUrl = getBrandLogoUrl();
-  const favUrl = getPageIconUrl();
+  const curLogo = getBrandLogoUrl();
+  const curFav = getPageIconUrl();
   const curBg = getCustomBg();
   const curLoginBg = getLoginBg();
 
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Configuración y Personalización</h1><p class="page-sub">Identidad visual, logo, fondo de pantalla, impuestos y parámetros de la clínica</p></div>
+      <div><h1 class="page-title">Configuración General e Identidad Visual</h1><p class="page-sub">Datos fiscales, impuestos, logo institucional, icono de pestaña y fondo de pantallas</p></div>
     </div>
 
     <div class="card" style="margin-bottom:18px">
-      <div class="card-head"><span class="card-title">Identidad Visual, Logo, Icono de Pestaña y Fondos</span></div>
+      <div class="card-head"><span class="card-title"><i data-lucide="palette" style="width:17px;height:17px;vertical-align:-3px;margin-right:6px;color:var(--saas-pri)"></i>Identidad Visual y Personalización</span></div>
       <div class="card-body">
-        <div class="grid-2" style="margin-bottom:16px">
-          <div style="display:flex;align-items:center;gap:14px;padding:12px;background:#f8fafc;border:1px solid var(--saas-border);border-radius:10px">
-            <div id="cfg-logo-prev">${brandBadgeHTML(54)}</div>
+        <div class="grid-2" style="gap:18px">
+          <div style="padding:14px;border:1px solid var(--saas-border);border-radius:12px;background:#f8fafc;display:flex;align-items:center;gap:14px">
+            <div id="cfg-logo-prev" style="width:64px;height:64px;border-radius:12px;background:#0f172a;display:grid;place-items:center;overflow:hidden;flex-shrink:0">
+              ${curLogo ? `<img src="${esc(curLogo)}" style="width:100%;height:100%;object-fit:contain;background:#fff;padding:4px">` : vexavetSvgHTML(44)}
+            </div>
             <div style="display:grid;gap:6px">
-              <strong style="font-size:.9rem">Logo de la Plataforma</strong>
-              <span style="font-size:.76rem;color:var(--saas-muted)">Aparece en el encabezado, menú lateral y portada</span>
+              <strong>Logo Institucional de la Clínica</strong>
+              <span style="font-size:.78rem;color:var(--saas-muted)">Aparece en el menú lateral, barra superior y portada de acceso.</span>
               <input type="file" id="cfg-logo-file" accept="image/png,image/jpeg,image/webp,image/svg+xml" hidden>
               <div class="fila">
-                <button type="button" class="btn sm pri" onclick="$('cfg-logo-file').click()"><i data-lucide="image-plus"></i> Subir Logo</button>
-                ${logoUrl ? `<button type="button" class="btn sm pel" id="cfg-logo-reset">Restaurar</button>` : ""}
+                <button type="button" class="btn sm pri" onclick="$('cfg-logo-file').click()"><i data-lucide="upload"></i> Subir Logo</button>
+                ${curLogo ? `<button type="button" class="btn sm pel" id="cfg-logo-reset">Restaurar VEXAVET</button>` : ""}
               </div>
             </div>
           </div>
 
-          <div style="display:flex;align-items:center;gap:14px;padding:12px;background:#f8fafc;border:1px solid var(--saas-border);border-radius:10px">
-            <div style="width:54px;height:54px;border-radius:10px;border:1px solid var(--saas-border);background:#fff;display:grid;place-items:center;overflow:hidden">
-              <img src="${esc(favUrl || DEFAULT_FAVICON)}" alt="Favicon" style="width:32px;height:32px;object-fit:contain">
+          <div style="padding:14px;border:1px solid var(--saas-border);border-radius:12px;background:#f8fafc;display:flex;align-items:center;gap:14px">
+            <div id="cfg-fav-prev" style="width:64px;height:64px;border-radius:12px;background:#fff;border:1px solid var(--saas-border);display:grid;place-items:center;overflow:hidden;flex-shrink:0">
+              <img src="${esc(curFav || DEFAULT_FAVICON)}" style="width:40px;height:40px;object-fit:contain">
             </div>
             <div style="display:grid;gap:6px">
-              <strong style="font-size:.9rem">Icono de Página (Favicon)</strong>
-              <span style="font-size:.76rem;color:var(--saas-muted)">Se muestra en la pestaña del navegador</span>
-              <input type="file" id="cfg-fav-file" accept="image/png,image/jpeg,image/webp,image/svg+xml,image/x-icon" hidden>
+              <strong>Icono de Página (Favicon)</strong>
+              <span style="font-size:.78rem;color:var(--saas-muted)">Se muestra en la pestaña del navegador y accesos directos.</span>
+              <input type="file" id="cfg-fav-file" accept="image/png,image/jpeg,image/webp,image/x-icon,image/svg+xml" hidden>
               <div class="fila">
-                <button type="button" class="btn sm pri" onclick="$('cfg-fav-file').click()"><i data-lucide="sparkles"></i> Subir Icono</button>
-                ${favUrl ? `<button type="button" class="btn sm pel" id="cfg-fav-reset">Restaurar</button>` : ""}
+                <button type="button" class="btn sm pri" onclick="$('cfg-fav-file').click()"><i data-lucide="image"></i> Subir Icono</button>
+                ${curFav ? `<button type="button" class="btn sm pel" id="cfg-fav-reset">Restaurar</button>` : ""}
               </div>
             </div>
           </div>
-        </div>
 
-        <div class="grid-2">
-          <div style="padding:14px;background:#f8fafc;border:1px solid var(--saas-border);border-radius:10px">
-            <strong style="font-size:.92rem;display:block;margin-bottom:4px">Fondo del Panel Clínico</strong>
-            <span style="font-size:.77rem;color:var(--saas-muted);display:block;margin-bottom:10px">Personaliza el fondo del área de trabajo interna</span>
-            <div class="fila" style="margin-bottom:10px">
-              <button type="button" class="bg-swatch" title="Predeterminado" style="background:#f3f6fa" onclick="setAppBackground('')"></button>
-              <button type="button" class="bg-swatch" title="Menta Suave" style="background:linear-gradient(135deg,#ecfdf5 0%,#e0f2fe 100%)" onclick="setAppBackground('linear-gradient(135deg,#ecfdf5 0%,#e0f2fe 100%)')"></button>
-              <button type="button" class="bg-swatch" title="Cielo Clínico" style="background:linear-gradient(135deg,#eff6ff 0%,#f5f3ff 100%)" onclick="setAppBackground('linear-gradient(135deg,#eff6ff 0%,#f5f3ff 100%)')"></button>
-              <button type="button" class="bg-swatch" title="Arena Cálida" style="background:linear-gradient(135deg,#fefce8 0%,#fff7ed 100%)" onclick="setAppBackground('linear-gradient(135deg,#fefce8 0%,#fff7ed 100%)')"></button>
-              <input type="color" id="cfg-bg-color" value="${/^#[0-9a-f]{6}$/i.test(curBg) ? curBg : '#f3f6fa'}" style="width:42px;height:32px;min-height:0;padding:2px;cursor:pointer" title="Color sólido">
+          <div style="padding:14px;border:1px solid var(--saas-border);border-radius:12px;background:#f8fafc;display:grid;gap:10px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <div>
+                <strong>Fondo del Panel Clínico (Interno)</strong>
+                <div style="font-size:.78rem;color:var(--saas-muted)">Color sólido, degradado o imagen de fondo dentro de la plataforma.</div>
+              </div>
               <input type="file" id="cfg-bg-file" accept="image/jpeg,image/png,image/webp" hidden>
-              <button type="button" class="btn sm" onclick="$('cfg-bg-file').click()"><i data-lucide="wallpaper"></i> Imagen</button>
-              ${curBg ? `<button type="button" class="btn sm pel" onclick="setAppBackground('')">Quitar</button>` : ""}
+              <div class="fila">
+                <button type="button" class="btn sm" onclick="$('cfg-bg-file').click()"><i data-lucide="image-plus"></i> Subir Imagen</button>
+                ${curBg ? `<button type="button" class="btn sm pel" id="cfg-bg-reset">Restaurar</button>` : ""}
+              </div>
+            </div>
+            <div class="fila" style="gap:8px">
+              <span style="font-size:.78rem;color:var(--saas-muted)">Tonos rápidos:</span>
+              <button type="button" class="bg-swatch" style="background:#f3f6fa" title="Gris Claro (Por defecto)" onclick="setWorkspaceBg('')"></button>
+              <button type="button" class="bg-swatch" style="background:linear-gradient(135deg,#ecfdf5,#eff6ff)" title="Menta y Cielo" onclick="setWorkspaceBg('linear-gradient(135deg,#ecfdf5 0%,#eff6ff 100%)')"></button>
+              <button type="button" class="bg-swatch" style="background:linear-gradient(135deg,#f8fafc,#e2e8f0)" title="Pizarra Suave" onclick="setWorkspaceBg('linear-gradient(135deg,#f8fafc 0%,#e2e8f0 100%)')"></button>
+              <button type="button" class="bg-swatch" style="background:linear-gradient(135deg,#fefce8,#ecfdf5)" title="Crema Clínico" onclick="setWorkspaceBg('linear-gradient(135deg,#fefce8 0%,#ecfdf5 100%)')"></button>
+              <input type="color" id="cfg-bg-color" value="#f3f6fa" style="width:36px;height:28px;min-height:0;padding:1px;cursor:pointer" title="Elegir color personalizado">
             </div>
           </div>
 
-          <div style="padding:14px;background:#f8fafc;border:1px solid var(--saas-border);border-radius:10px">
-            <strong style="font-size:.92rem;display:block;margin-bottom:4px">Fondo de la Portada / Inicio de Sesión</strong>
-            <span style="font-size:.77rem;color:var(--saas-muted);display:block;margin-bottom:10px">Cambia la fotografía panorámica de la pantalla de bienvenida</span>
-            <div class="fila">
+          <div style="padding:14px;border:1px solid var(--saas-border);border-radius:12px;background:#f8fafc;display:grid;gap:10px">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+              <div>
+                <strong>Imagen de Fondo de Portada y Login</strong>
+                <div style="font-size:.78rem;color:var(--saas-muted)">Personaliza el fondo de la pantalla de bienvenida e inicio de sesión.</div>
+              </div>
               <input type="file" id="cfg-login-bg-file" accept="image/jpeg,image/png,image/webp" hidden>
-              <button type="button" class="btn sm pri" onclick="$('cfg-login-bg-file').click()"><i data-lucide="image"></i> Subir Fondo de Portada</button>
-              ${curLoginBg ? `<button type="button" class="btn sm pel" onclick="setLoginBackground('')">Restaurar foto original</button>` : `<span style="font-size:.76rem;color:var(--saas-muted)">Usando imagen veterinaria predeterminada</span>`}
+              <div class="fila">
+                <button type="button" class="btn sm" onclick="$('cfg-login-bg-file').click()"><i data-lucide="image-plus"></i> Subir Fondo Login</button>
+                ${curLoginBg ? `<button type="button" class="btn sm pel" id="cfg-login-bg-reset">Restaurar</button>` : ""}
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;gap:10px">
+              <div style="width:72px;height:40px;border-radius:8px;overflow:hidden;border:1px solid var(--saas-border);background:#0f172a;flex-shrink:0">
+                <img src="${esc(curLoginBg || 'https://images.unsplash.com/photo-1583337130417-3346a1be7dee?auto=format&fit=crop&w=400&q=70')}" style="width:100%;height:100%;object-fit:cover">
+              </div>
+              <span style="font-size:.76rem;color:var(--saas-muted)">${curLoginBg ? "Imagen personalizada activa." : "Usando fotografía institucional por defecto."}</span>
             </div>
           </div>
         </div>
@@ -5379,104 +5364,41 @@ function viewConfiguracion(){
     </div>
 
     <div class="card">
-      <div class="card-head"><span class="card-title">Datos Institucionales de la Clínica</span></div>
+      <div class="card-head"><span class="card-title">Datos Fiscales y Operativos</span></div>
       <div class="card-body">
         <form id="f-cfg" class="form-grid">
-          <div><label>Nombre de la Clínica *</label><input name="nombre_clinica" value="${esc(c.nombre_clinica || "")}" required></div>
-          <div><label>RUC / NIT / ID Fiscal</label><input name="nit_ruc" value="${esc(c.nit_ruc || "")}"></div>
+          <div><label>Nombre de la Clínica *</label><input name="nombre_clinica" value="${esc(c.nombre_clinica)}" required></div>
+          <div><label>RUC / NIT / Identificación Fiscal</label><input name="nit_ruc" value="${esc(c.nit_ruc || "")}"></div>
           <div><label>País</label><input name="pais" value="${esc(c.pais || "Ecuador")}"></div>
           <div><label>Ciudad</label><input name="ciudad" value="${esc(c.ciudad || "")}"></div>
           <div><label>Símbolo de Moneda</label><input name="moneda" value="${esc(c.moneda || "$")}"></div>
-          <div><label>Nombre del Impuesto</label><input name="impuesto_nombre" value="${esc(c.impuesto_nombre || "IVA")}"></div>
-          <div><label>Porcentaje de Impuesto (%)</label><input type="number" step="0.01" name="impuesto_porcentaje" value="${c.impuesto_porcentaje ?? 15}"></div>
-          <div><label>Teléfono de Contacto</label><input name="telefono" value="${esc(c.telefono || "")}"></div>
+          <div><label>Nombre Impuesto (IVA / IGV)</label><input name="impuesto_nombre" value="${esc(c.impuesto_nombre || "IVA")}"></div>
+          <div><label>Porcentaje Impuesto (%)</label><input type="number" step="0.01" name="impuesto_porcentaje" value="${c.impuesto_porcentaje ?? 15}"></div>
+          <div><label>Teléfono Principal</label><input name="telefono" value="${esc(c.telefono || "")}"></div>
           <div><label>Correo Institucional</label><input type="email" name="email" value="${esc(c.email || "")}"></div>
           <div><label>Horario de Atención</label><input name="horario" value="${esc(c.horario || "")}"></div>
           <div class="full"><label>Dirección Física</label><input name="direccion" value="${esc(c.direccion || "")}"></div>
           <div><label>Sucursales / Sedes</label><input name="sedes" value="${esc(c.sedes || "")}"></div>
-          <div><label>Métodos de Pago Aceptados (separados por coma)</label><input name="metodos_pago" value="${esc(c.metodos_pago || "")}"></div>
-          <div class="full" style="display:flex;justify-content:flex-end;margin-top:8px">
-            <button class="btn pri"><i data-lucide="save"></i> Guardar Configuración</button>
-          </div>
+          <div><label>Métodos de Pago (separados por coma)</label><input name="metodos_pago" value="${esc(c.metodos_pago || "")}"></div>
+          <div class="full"><button class="btn pri"><i data-lucide="save"></i> Guardar Configuración</button></div>
         </form>
       </div>
     </div>
   `;
-  icons();
-
-  async function persistBrandingPatch(patch){
-    state.config = { ...state.config, ...patch };
-    if ("logo_url" in patch){
-      if (patch.logo_url) localStorage.setItem("vx_logo_url", patch.logo_url);
-      else localStorage.removeItem("vx_logo_url");
-    }
-    if ("favicon_url" in patch){
-      if (patch.favicon_url) localStorage.setItem("vx_favicon_url", patch.favicon_url);
-      else localStorage.removeItem("vx_favicon_url");
-    }
-    if ("custom_bg" in patch){
-      if (patch.custom_bg) localStorage.setItem("vx_custom_bg", patch.custom_bg);
-      else localStorage.removeItem("vx_custom_bg");
-    }
-    if ("login_bg" in patch){
-      if (patch.login_bg) localStorage.setItem("vx_login_bg", patch.login_bg);
-      else localStorage.removeItem("vx_login_bg");
-    }
-    localStorage.setItem("vx_config_cache", JSON.stringify(state.config));
-    applyCustomAppearance();
-    try { await db.update("clinicas", activeClinicaId(), patch); } catch {}
-    try { await db.update("configuracion_clinica", 1, patch); } catch {}
-  }
-
-  window.setAppBackground = async val => {
-    await persistBrandingPatch({ custom_bg: val });
-    toast(val ? "Fondo de pantalla actualizado." : "Fondo predeterminado restaurado.");
-    renderSaas();
-  };
-
-  window.setLoginBackground = async val => {
-    await persistBrandingPatch({ login_bg: val });
-    toast(val ? "Fondo de portada actualizado." : "Fondo de portada restaurado.");
-    renderSaas();
-  };
-
-  $("cfg-bg-color").onchange = e => setAppBackground(e.target.value);
-
-  $("cfg-bg-file").onchange = async e => {
-    const f = e.target.files[0];
-    if (!f) return;
-    try {
-      const url = await uploadBrandingOrAvatar(f, "branding", 1600, false);
-      await setAppBackground(url);
-    } catch { toast("No se pudo subir la imagen de fondo.", true); }
-    e.target.value = "";
-  };
-
-  $("cfg-login-bg-file").onchange = async e => {
-    const f = e.target.files[0];
-    if (!f) return;
-    try {
-      const url = await uploadBrandingOrAvatar(f, "branding", 1920, false);
-      await setLoginBackground(url);
-    } catch { toast("No se pudo subir el fondo de portada.", true); }
-    e.target.value = "";
-  };
 
   $("cfg-logo-file").onchange = async e => {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      const url = await uploadBrandingOrAvatar(f, "branding", 400, true);
-      await persistBrandingPatch({ logo_url: url });
-      log("Actualizó logo de la plataforma", "configuracion");
-      toast("Logo actualizado.");
+      const url = await uploadBrandingOrAvatar(f, "branding", 512, true);
+      await persistBranding({ logo_url: url });
+      toast("Logo de la clínica actualizado.");
       renderSaas();
     } catch { toast("No se pudo subir el logo.", true); }
-    e.target.value = "";
   };
   if ($("cfg-logo-reset")) $("cfg-logo-reset").onclick = async () => {
-    await persistBrandingPatch({ logo_url: "" });
-    toast("Logo original restaurado.");
+    await persistBranding({ logo_url: "" });
+    toast("Logo restaurado al emblema VEXAVET.");
     renderSaas();
   };
 
@@ -5485,16 +5407,45 @@ function viewConfiguracion(){
     if (!f) return;
     try {
       const url = await uploadBrandingOrAvatar(f, "branding", 128, true);
-      await persistBrandingPatch({ favicon_url: url });
-      log("Actualizó icono de página", "configuracion");
-      toast("Icono de pestaña actualizado.");
+      await persistBranding({ favicon_url: url });
+      toast("Icono de página actualizado.");
       renderSaas();
     } catch { toast("No se pudo subir el icono.", true); }
-    e.target.value = "";
   };
   if ($("cfg-fav-reset")) $("cfg-fav-reset").onclick = async () => {
-    await persistBrandingPatch({ favicon_url: "" });
+    await persistBranding({ favicon_url: "" });
     toast("Icono de página restaurado.");
+    renderSaas();
+  };
+
+  $("cfg-bg-file").onchange = async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const url = await uploadBrandingOrAvatar(f, "branding", 1600, false);
+      await setWorkspaceBg(url);
+      renderSaas();
+    } catch { toast("No se pudo subir la imagen de fondo.", true); }
+  };
+  $("cfg-bg-color").onchange = e => setWorkspaceBg(e.target.value);
+  if ($("cfg-bg-reset")) $("cfg-bg-reset").onclick = async () => {
+    await setWorkspaceBg("");
+    renderSaas();
+  };
+
+  $("cfg-login-bg-file").onchange = async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    try {
+      const url = await uploadBrandingOrAvatar(f, "branding", 1920, false);
+      await persistBranding({ login_bg: url });
+      toast("Fondo de portada y login actualizado.");
+      renderSaas();
+    } catch { toast("No se pudo subir la imagen de fondo del login.", true); }
+  };
+  if ($("cfg-login-bg-reset")) $("cfg-login-bg-reset").onclick = async () => {
+    await persistBranding({ login_bg: "" });
+    toast("Fondo de portada y login restaurado.");
     renderSaas();
   };
 
@@ -5535,52 +5486,73 @@ function viewConfiguracion(){
         metodos_pago: payload.metodos_pago
       });
     } catch {}
-    try { await db.update("configuracion_clinica", 1, payload); } catch {}
-    log("Actualizó configuración de clínica", "configuracion");
-    renderSaas(); toast("Configuración guardada.");
+    try {
+      const existing = await db.list("configuracion_clinica", "id", true);
+      if (existing.length) await db.update("configuracion_clinica", existing[0].id, payload);
+      else await db.insert("configuracion_clinica", { id: 1, ...payload });
+    } catch {}
+    log("Actualizó configuración", "configuracion_clinica", payload.nombre_clinica);
+    renderSaas(); toast("Configuración de la clínica guardada.");
   };
 }
 
-/* ============ 16. AUDITORÍA ============ */
+async function persistBranding(patch){
+  state.config = { ...state.config, ...patch };
+  if ("logo_url" in patch) localStorage.setItem("vx_logo_url", patch.logo_url || "");
+  if ("favicon_url" in patch) localStorage.setItem("vx_favicon_url", patch.favicon_url || "");
+  if ("custom_bg" in patch) localStorage.setItem("vx_custom_bg", patch.custom_bg || "");
+  if ("login_bg" in patch) localStorage.setItem("vx_login_bg", patch.login_bg || "");
+  localStorage.setItem("vx_config_cache", JSON.stringify(state.config));
+  applyCustomAppearance();
+  try {
+    await db.update("clinicas", activeClinicaId(), patch);
+  } catch {}
+  try {
+    const existing = await db.list("configuracion_clinica", "id", true);
+    if (existing.length) await db.update("configuracion_clinica", existing[0].id, patch);
+    else await db.insert("configuracion_clinica", { id: 1, ...state.config, ...patch });
+  } catch {}
+}
+
+async function setWorkspaceBg(bgVal){
+  await persistBranding({ custom_bg: bgVal });
+  toast(bgVal ? "Fondo de pantalla actualizado." : "Fondo restaurado al estilo por defecto.");
+}
+
+/* ============ 19. AUDITORÍA / REGISTRO DE ACTIVIDAD ============ */
 function viewAuditoria(){
   if (!isAdmin()){ viewDashboard(); return; }
   $("workspace").innerHTML = `
     <div class="page-head">
-      <div><h1 class="page-title">Registro de Actividad y Auditoría</h1><p class="page-sub">Trazabilidad de acciones realizadas por el personal</p></div>
+      <div><h1 class="page-title">Registro de Auditoría y Actividad</h1><p class="page-sub">Trazabilidad completa de inicios de sesión, modificaciones clínicas y movimientos administrativos</p></div>
     </div>
     <div class="card"><div class="tbl-wrap"><table class="saas-tbl">
       <thead><tr><th>Fecha y Hora</th><th>Usuario</th><th>Acción</th><th>Módulo</th><th>Detalle</th></tr></thead>
       <tbody>
         ${state.actividad.map(a => `<tr>
-          <td>${fechaHora(a.creado_en)}</td>
+          <td style="font-size:.82rem">${fechaHora(a.creado_en)}</td>
           <td><strong>${esc(a.usuario_email || "—")}</strong></td>
           <td>${esc(a.accion)}</td>
           <td><span class="badge b-gray">${esc(a.entidad || "sistema")}</span></td>
           <td>${esc(a.detalle || "—")}</td>
-        </tr>`).join("") || `<tr><td colspan="5">Sin registros de auditoría.</td></tr>`}
+        </tr>`).join("") || `<tr><td colspan="5">Sin registros de actividad.</td></tr>`}
       </tbody>
     </table></div></div>
   `;
 }
 
-/* ============ ROUTER PRINCIPAL ============ */
-function render(){
-  if (publicId && (forzarPublico || !perfil)){
-    pintarPublico();
-    return;
-  }
-  if (!perfil){
-    pintarPortada();
-    return;
-  }
-  renderSaas();
+/* ============ ARRANQUE ============ */
+async function render(){
+  if (publicId && (!perfil || forzarPublico)) await pintarPublico();
+  else if (!perfil) pintarPortada();
+  else renderSaas();
 }
 
 (async () => {
   startNfcBridge();
   await loadPublicBranding();
   const { data: { session } } = await sb.auth.getSession();
-  if (session){
+  if (session?.user){
     await cargarPerfil(session.user);
     if (perfil) await syncAllData();
   }
