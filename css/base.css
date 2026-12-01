@@ -1,0 +1,61 @@
+:root{
+  color-scheme:light;
+  --saas-bg:#f3f6fa;
+  --saas-card:#ffffff;
+  --saas-ink:#0f172a;
+  --saas-muted:#64748b;
+  --saas-border:#e2e8f0;
+  --saas-pri:#0d9488;
+  --saas-pri-dark:#0f766e;
+  --saas-pri-soft:#ccfbf1;
+  --saas-sec:#2563eb;
+  --saas-sec-soft:#dbeafe;
+  --saas-sidebar:#0f172a;
+  --saas-sidebar-hover:#1e293b;
+  --saas-sidebar-active:#0d9488;
+  --fondo:var(--saas-bg);
+  --panel:var(--saas-card);
+  --tinta:var(--saas-ink);
+  --suave:var(--saas-muted);
+  --linea:var(--saas-border);
+  --pri:var(--saas-pri);
+  --pri2:var(--saas-pri-dark);
+  --acento:var(--saas-sec);
+  --aviso:#f59e0b;
+  --peligro:#dc2626;
+  --ro:var(--saas-pri-soft);
+  --bloq:var(--saas-sec-soft);
+  --bloq-borde:#bfdbfe;
+  --r:12px;
+  --ok:#16a34a;--ok-soft:#dcfce7;
+  --warn:#d97706;--warn-soft:#fef3c7;
+  --err:#dc2626;--err-soft:#fee2e2;
+  --shadow-sm:0 1px 2px rgba(15,23,42,.05);
+  --shadow-md:0 4px 14px rgba(15,23,42,.07);
+
+  /* Variables de Portada y Login Vexavet */
+  --vx-primary:#2563eb;
+  --vx-primary-hover:#1d4ed8;
+  --vx-primary-soft:rgba(37,99,235,0.1);
+  --vx-accent:#0ea5e9;
+  --vx-text-main:#0f172a;
+  --vx-text-muted:#475569;
+  --vx-border:rgba(15,23,42,0.08);
+  --vx-input-border:#cbd5e1;
+  --vx-card-bg:rgba(255,255,255,0.92);
+  --vx-bg-image:url('https://images.unsplash.com/photo-1583337130417-3346a1be7dee?auto=format&fit=crop&w=1920&q=80');
+}
+html{max-width:100%;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:rgba(100,116,139,.35) transparent}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:rgba(100,116,139,.35) transparent}
+*::-webkit-scrollbar{width:6px;height:6px}
+*::-webkit-scrollbar-track{background:transparent}
+*::-webkit-scrollbar-thumb{background:rgba(100,116,139,.32);border-radius:999px}
+*::-webkit-scrollbar-thumb:hover{background:rgba(100,116,139,.58)}
+.sidebar *{scrollbar-color:rgba(148,163,184,.28) transparent}
+.sidebar *::-webkit-scrollbar-thumb{background:rgba(148,163,184,.25)}
+.sidebar *::-webkit-scrollbar-thumb:hover{background:rgba(148,163,184,.48)}
+
+[hidden]{display:none!important}
+body{margin:0;background:var(--saas-bg);color:var(--saas-ink);font:400 15px/1.5 Figtree,system-ui,sans-serif;min-height:100vh;max-width:100%;overflow-x:hidden}
+body.saas-mode{background:var(--saas-bg);color:var(--saas-ink)}
+h1,h2,h3,h4{font-family:"Bricolage Grotesque",Figtree,sans-serif;margin:0;letter-spacing:-.015em}

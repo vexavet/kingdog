@@ -1,0 +1,135 @@
+/* ================= COMPONENTES PERSONALIZADOS CLINICA (TABS, LOGO CIRCULAR, TELEFONO PAIS, EMAIL @) ================= */
+.cl-tabs-wrap{display:flex;flex-wrap:wrap;gap:4px 14px;border-bottom:1px solid var(--saas-border);padding-bottom:6px;margin-bottom:18px}
+.cl-tab-btn{display:inline-flex;align-items:center;gap:7px;padding:9px 8px;border:0;border-bottom:2.5px solid transparent;background:transparent;color:#475569;font:600 .86rem Figtree,sans-serif;cursor:pointer;transition:all .15s;white-space:nowrap}
+.cl-tab-btn:hover{color:#2563eb}
+.cl-tab-btn.active{color:#2563eb;border-bottom-color:#2563eb}
+.cl-tab-btn svg{width:16px;height:16px;opacity:.85}
+
+.cl-logo-section{display:flex;flex-direction:column;align-items:center;margin-bottom:20px}
+.cl-logo-row{display:flex;align-items:center;justify-content:center;gap:28px;width:100%;max-width:420px;margin-top:10px}
+.cl-logo-label{font-size:.9rem;font-weight:500;color:#475569}
+.cl-logo-circle-wrap{position:relative;width:118px;height:118px}
+.cl-logo-circle{width:118px;height:118px;border-radius:50%;overflow:hidden;border:3px solid #fff;box-shadow:0 4px 16px rgba(15,23,42,.12);background:linear-gradient(135deg,#0d9488,#2563eb);display:grid;place-items:center}
+.cl-logo-circle img{width:100%;height:100%;object-fit:cover;background:#fff}
+.cl-logo-pencil{position:absolute;top:2px;right:2px;width:32px;height:32px;border-radius:50%;border:1px solid #e2e8f0;background:#fff;color:#4f46e5;display:grid;place-items:center;cursor:pointer;box-shadow:0 3px 10px rgba(15,23,42,.15);transition:transform .15s,background .15s}
+.cl-logo-pencil:hover:not(:disabled){transform:scale(1.08);background:#f8fafc}
+.cl-logo-pencil:disabled{opacity:.5;cursor:not-allowed}
+
+.cl-field-row{display:grid;grid-template-columns:210px 1fr;align-items:start;gap:12px 18px;margin-bottom:14px}
+.cl-field-row>label{padding-top:9px;text-align:right;font-weight:500;color:#475569;font-size:.86rem;margin:0}
+.cl-field-help{font-size:.76rem;color:#64748b;margin-top:4px;line-height:1.35}
+
+/* ================= PESTAÑA LOCALIZACIÓN Y SERVICIOS (SWITCH, MAPA, MULTISELECT) ================= */
+.cl-sec-block{padding-bottom:18px;margin-bottom:18px;border-bottom:1px solid #f1f5f9}
+.cl-sec-block:last-child{border-bottom:0;margin-bottom:0;padding-bottom:0}
+.cl-sec-heading{display:grid;grid-template-columns:210px 1fr;gap:12px 18px;margin-bottom:14px}
+.cl-sec-heading h4{grid-column:2;font-family:Figtree,sans-serif;font-size:.94rem;font-weight:700;color:#334155;margin:0}
+
+.vx-switch-wrap{display:inline-flex;align-items:center;gap:12px;cursor:pointer;user-select:none;padding-top:4px}
+.vx-switch-wrap.is-disabled{cursor:not-allowed;opacity:.68}
+.vx-switch{position:relative;display:inline-block;width:44px;height:24px;flex-shrink:0}
+.vx-switch input{opacity:0;width:0;height:0;position:absolute}
+.vx-switch-slider{position:absolute;inset:0;background:#cbd5e1;border-radius:999px;transition:background .2s ease}
+.vx-switch-slider::before{content:"";position:absolute;height:18px;width:18px;left:3px;bottom:3px;background:#fff;border-radius:50%;box-shadow:0 1px 3px rgba(15,23,42,.25);transition:transform .2s ease}
+.vx-switch input:checked + .vx-switch-slider{background:#6366f1}
+.vx-switch input:checked + .vx-switch-slider::before{transform:translateX(20px)}
+.vx-switch-text{font-size:.85rem;color:#475569;font-weight:400;line-height:1.35}
+
+.cl-coord-group{display:flex;align-items:stretch;border:1px solid var(--saas-border);border-radius:8px;overflow:hidden;background:#fff}
+.cl-coord-btn{display:inline-flex;align-items:center;gap:7px;padding:0 14px;background:#f8fafc;border:0;border-right:1px solid var(--saas-border);color:#334155;font:500 .84rem Figtree,sans-serif;cursor:pointer;white-space:nowrap;transition:background .15s,color .15s}
+.cl-coord-btn:hover:not(:disabled){background:#eef2ff;color:#4f46e5}
+.cl-coord-btn:disabled{opacity:.65;cursor:not-allowed}
+.cl-coord-btn.is-on{background:#eef2ff;color:#4f46e5}
+.vx-locate a{display:grid;place-items:center;width:36px;height:36px;color:#475569;cursor:pointer}
+.vx-locate a:hover{background:#f1f5f9;color:#2563eb}
+.cl-coord-input{border:0!important;border-radius:0!important;box-shadow:none!important;flex:1.4;font-family:monospace;font-size:.84rem;color:#334155;min-width:160px}
+.cl-radius-input{border:0!important;border-left:1px solid var(--saas-border)!important;border-radius:0!important;box-shadow:none!important;flex:.75;max-width:140px;min-width:85px}
+.cl-radius-badge{display:inline-flex;align-items:center;padding:0 10px;background:#fef2f2;border-left:1px solid #fecaca;color:#dc2626;font-size:.76rem;font-weight:600;white-space:nowrap}
+
+.cl-map-panel{margin-top:10px;border:1px solid var(--saas-border);border-radius:10px;overflow:hidden;background:#f8fafc;box-shadow:var(--shadow-sm)}
+.cl-map-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 12px;background:#fff;border-bottom:1px solid var(--saas-border);font-size:.79rem;color:#475569}
+.cl-map-canvas{width:100%;height:310px;position:relative;background:#e2e8f0}
+.vx-map-logo-pin{width:46px;height:46px;border-radius:50%;border:3px solid #2563eb;background:#fff;box-shadow:0 4px 14px rgba(15,23,42,.32);overflow:hidden;display:grid;place-items:center;cursor:grab;transform:translate(-50%,-50%);transition:transform .12s ease}
+.vx-map-logo-pin:active{cursor:grabbing;transform:translate(-50%,-50%) scale(1.06)}
+.vx-map-logo-pin img{width:100%;height:100%;object-fit:cover;pointer-events:none}
+.vx-map-logo-pin svg{width:26px;height:26px;pointer-events:none}
+.vx-map-logo-pin-fallback{background:linear-gradient(135deg,#0d9488,#2563eb)}
+/* Leaflet: aislar sus z-index dentro del panel y neutralizar el centrado del pin (Leaflet ya lo ancla con iconAnchor) */
+.cl-map-canvas{isolation:isolate;z-index:0}
+.cl-map-canvas .leaflet-container{width:100%;height:100%;font-family:inherit}
+.vx-leaflet-pin,.vx-leaflet-handle{background:none;border:0}
+.vx-map-logo-pin{box-sizing:border-box;flex:none;background-size:cover;background-position:center;background-repeat:no-repeat}
+.vx-map-logo-pin img{display:block;max-width:none}
+.vx-leaflet-pin .vx-map-logo-pin,.vx-leaflet-pin .vx-map-logo-pin:active{transform:none}
+/* Controles al estilo Google Maps */
+.cl-map-canvas .leaflet-bar{border:0;border-radius:8px;box-shadow:0 2px 8px rgba(15,23,42,.28);overflow:hidden}
+.cl-map-canvas .leaflet-bar a{width:36px;height:36px;line-height:36px;color:#475569;border-bottom:1px solid #e5e7eb;font-size:20px}
+.cl-map-canvas .leaflet-bar a:last-child{border-bottom:0}
+.cl-map-canvas .leaflet-bar a:hover{background:#f1f5f9;color:#0f172a}
+.cl-map-canvas .leaflet-control-attribution{font-size:10px;background:rgba(255,255,255,.85)}
+.vx-map-type{display:flex;background:#fff;border-radius:8px;box-shadow:0 2px 8px rgba(15,23,42,.28);overflow:hidden}
+.vx-map-type button{border:0;background:#fff;padding:8px 13px;font:600 .76rem/1 inherit;font-family:inherit;color:#475569;cursor:pointer}
+.vx-map-type button+button{border-left:1px solid #e5e7eb}
+.vx-map-type button.on{color:#2563eb;background:#eff6ff}
+.vx-map-search{width:min(340px,calc(100vw - 90px))}
+.vx-ms-box{display:flex;align-items:center;gap:4px;background:#fff;border-radius:10px;box-shadow:0 2px 8px rgba(15,23,42,.28);padding:2px 4px 2px 12px}
+.vx-ms-ico{display:grid;color:#94a3b8}
+.vx-ms-box input{flex:1;min-width:0;border:0!important;outline:0!important;box-shadow:none!important;background:transparent!important;padding:10px 6px!important;margin:0!important;font:500 .86rem/1.2 inherit;font-family:inherit;color:#0f172a;height:auto!important}
+.vx-ms-clear{border:0;background:none;font-size:20px;line-height:1;color:#94a3b8;cursor:pointer;padding:4px 6px}
+.vx-ms-clear:hover{color:#475569}
+.vx-ms-go{display:grid;place-items:center;width:34px;height:34px;border:0;border-radius:8px;background:#2563eb;color:#fff;cursor:pointer;padding:0}
+.vx-ms-go:hover{background:#1d4ed8}
+.vx-ms-results{list-style:none;margin:6px 0 0;padding:4px;background:#fff;border-radius:10px;box-shadow:0 4px 14px rgba(15,23,42,.28);max-height:230px;overflow:auto}
+.vx-ms-results li{padding:8px 10px;border-radius:8px;cursor:pointer;display:flex;flex-direction:column;gap:2px;font-size:.82rem;color:#0f172a}
+.vx-ms-results li:hover{background:#eff6ff}
+.vx-ms-results li small{color:#64748b;font-size:.74rem}
+.vx-ms-results li.vx-ms-info{cursor:default;color:#64748b}
+.vx-ms-results li.vx-ms-info:hover{background:none}
+.vx-leaflet-pin .vx-map-logo-pin:active{cursor:grabbing}
+
+.cl-triple-group{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid var(--saas-border);border-radius:8px;overflow:hidden;background:#fff}
+.cl-triple-group input{border:0!important;border-radius:0!important;box-shadow:none!important}
+.cl-triple-group input + input{border-left:1px solid var(--saas-border)!important}
+
+.cl-money-group{display:flex;align-items:stretch;border:1px solid var(--saas-border);border-radius:8px;overflow:hidden;background:#fff}
+.cl-money-prefix{display:grid;place-items:center;padding:0 13px;background:#f8fafc;border-right:1px solid var(--saas-border);color:#64748b;font-weight:600;font-size:.88rem}
+.cl-money-group input{border:0!important;box-shadow:none!important;border-radius:0!important;flex:1}
+
+.cl-ms-wrap{position:relative;width:100%}
+.cl-ms-trigger{width:100%;min-height:38px;padding:7px 12px;border:1px solid var(--saas-border);border-radius:8px;background:#fff;display:flex;align-items:center;justify-content:space-between;gap:8px;cursor:pointer;font:400 .88rem Figtree,sans-serif;color:#334155;text-align:left}
+.cl-ms-trigger:disabled{background:#f1f5f9;color:#64748b;cursor:not-allowed}
+.cl-ms-dropdown{position:absolute;top:calc(100% + 4px);left:0;right:0;background:#fff;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 12px 28px rgba(15,23,42,.15);z-index:130;padding:8px;display:grid;gap:6px}
+.cl-ms-list{max-height:210px;overflow-y:auto;display:grid;gap:2px}
+.cl-ms-item{display:flex;align-items:center;gap:8px;padding:6px 8px;border-radius:6px;cursor:pointer;font-size:.85rem;color:#334155;margin:0;font-weight:400}
+.cl-ms-item:hover{background:#f1f5f9}
+.cl-ms-item input[type="checkbox"]{width:16px;height:16px;min-height:0;accent-color:#4f46e5;cursor:pointer;margin:0}
+.cl-ms-add{display:flex;gap:6px;padding-top:6px;border-top:1px solid #e2e8f0}
+.cl-ms-add input{min-height:32px;font-size:.83rem}
+
+.cl-at-group{display:flex;align-items:stretch;border:1px solid var(--saas-border);border-radius:8px;overflow:hidden;background:#fff;transition:border-color .15s,box-shadow .15s}
+.cl-at-group:focus-within{border-color:var(--saas-pri);box-shadow:0 0 0 3px rgba(13,148,136,.14)}
+.cl-at-prefix{display:grid;place-items:center;padding:0 12px;background:#f8fafc;border-right:1px solid var(--saas-border);color:#64748b;font-weight:600;font-size:.9rem;user-select:none}
+.cl-at-group input{border:0!important;box-shadow:none!important;border-radius:0!important;flex:1}
+
+.phone-intl-wrap{position:relative;width:100%}
+.phone-intl-box{display:flex;align-items:stretch;border:1px solid var(--saas-border);border-radius:8px;background:#fff;overflow:hidden;transition:border-color .15s,box-shadow .15s}
+.phone-intl-box:focus-within{border-color:#0f172a;box-shadow:0 0 0 2px rgba(15,23,42,.12)}
+.phone-flag-btn{display:inline-flex;align-items:center;gap:6px;padding:0 10px;background:#f8fafc;border:0;border-right:1px solid var(--saas-border);cursor:pointer;font-size:1.15rem;min-height:38px;color:#334155}
+.phone-flag-btn:hover:not(:disabled){background:#f1f5f9}
+.phone-flag-btn:disabled{cursor:not-allowed;opacity:.65}
+.phone-intl-box input{border:0!important;box-shadow:none!important;border-radius:0!important;flex:1}
+.phone-dropdown{position:absolute;top:calc(100% + 4px);left:0;right:0;background:#fff;border:1.5px solid #0f172a;border-radius:8px;box-shadow:0 12px 28px rgba(15,23,42,.18);z-index:120;overflow:hidden}
+.phone-search-box{padding:6px;border-bottom:1px solid #e2e8f0;background:#fff}
+.phone-search-box input{min-height:34px;font-size:.86rem;border-color:#cbd5e1}
+.phone-list{max-height:210px;overflow-y:auto}
+.phone-opt{width:100%;display:flex;align-items:center;gap:10px;padding:8px 12px;border:0;background:#fff;text-align:left;cursor:pointer;font-size:.88rem;color:#334155}
+.phone-opt:hover,.phone-opt.active{background:#f1f5f9}
+.phone-opt .p-dial{color:#64748b;font-weight:500}
+
+@media (max-width:680px){
+  .cl-field-row,.cl-sec-heading{grid-template-columns:1fr;gap:4px}
+  .cl-field-row>label{text-align:left;padding-top:0}
+  .cl-sec-heading h4{grid-column:1}
+  .cl-coord-group,.cl-triple-group{flex-direction:column;grid-template-columns:1fr}
+  .cl-radius-input,.cl-triple-group input + input{border-left:0!important;border-top:1px solid var(--saas-border)!important;max-width:100%}
+}
