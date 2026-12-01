@@ -1174,7 +1174,7 @@ function loadLeafletSDK(){
    Para producción comercial conviene un proveedor con plan propio (MapTiler, Stadia, etc.): añade una entrada más. */
 const MAP_TILE_PROVIDER = "maptiler";   // "maptiler" | "esri" | "osm" | "carto"
 const MAP_MAPTILER_API_KEY = "yt3FCNtI8K622kB86nGS";        // MapTiler (estilo más parecido a Google Maps): clave gratis en https://cloud.maptiler.com/account/keys/
-const MAP_MAPTILER_STYLE = "openstreetmap"; // otros: "basic-v2", "bright-v2", "openstreetmap", "streets-v2", "-1.0452543,-80.6588101"
+const MAP_MAPTILER_STYLE = "openstreetmap"; // otros: "basic-v2", "bright-v2", "openstreetmap"
 const MAP_CARTO_API_KEY = "";
 const MAP_SATELLITE = {
   imagery: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
@@ -6663,6 +6663,7 @@ function viewUsuarios(){
                   <div class="fila">
                     <button class="btn sm" onclick="abrirEditarUsuario('${p.id}')">Editar</button>
                     <button class="btn sm ${p.activo?"pel":"pri"}" onclick="toggleUsuarioActivo('${p.id}',${!p.activo})">${p.activo ? "Bloquear" : "Activar"}</button>
+                    <button class="btn sm pel" onclick="borrarUsuario('${p.id}')">Eliminar</button>
                   </div>
                 `}
               </td>
@@ -6678,16 +6679,16 @@ function viewUsuarios(){
     e.preventDefault();
     $("nu-btn").disabled = true;
     const usuario = $("nu-u").value.trim().toLowerCase();
-    const { data, error } = await sb.rpc("crear_usuario", {
+    const { data, error } = await sb.rpc("crear_usuario_admin", {
       p_usuario: usuario,
       p_password: $("nu-p").value,
       p_nombre: $("nu-n").value.trim(),
-      p_rol: $("nu-r").value
+      p_rol: $("nu-r").value,
+      p_clinica_id: activeClinicaId()
     });
     $("nu-btn").disabled = false;
     if (error) return toast("Error: " + error.message, true);
     if (data){
-      await sb.from("perfiles").update({ clinica_id: activeClinicaId() }).eq("id", data);
       const fotoFile = $("nu-foto")?.files?.[0];
       if (fotoFile){
         try {
@@ -6738,7 +6739,7 @@ $("e-x").onclick = () => $("dlg-editar").close();
 $("fe").addEventListener("submit", async e => {
   e.preventDefault();
   const id = e.target.dataset.id;
-  const { error } = await sb.rpc("editar_usuario", {
+  const { error } = await sb.rpc("editar_usuario_admin", {
     p_id: id,
     p_usuario: $("e-u").value.trim().toLowerCase(),
     p_nombre: $("e-n").value.trim(),
@@ -6753,6 +6754,13 @@ $("fe").addEventListener("submit", async e => {
   toast("Usuario actualizado.");
 });
 
+async function borrarUsuario(id){
+  if (!isAdmin()) return;
+  if (!confirm("¿Eliminar permanentemente este usuario? Esta acción no se puede deshacer.")) return;
+  const { error } = await sb.rpc("eliminar_usuario_admin", { p_id: id });
+  if (error){ toast("Error: " + error.message, true); return; }
+  await syncAllData(); renderSaas(); toast("Usuario eliminado.");
+}
 async function toggleUsuarioActivo(id, activo){
   const { error } = await sb.from("perfiles").update({ activo }).eq("id", id);
   if (error) return toast("Error: " + error.message, true);
