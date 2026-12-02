@@ -119,6 +119,8 @@ function viewConfiguracion(){
   });
   initPhoneIntlWidget("cfg");
   initClinicLocationAndServices("cfg", { logoUrl: currentClinicLogo, disabled: !editing });
+  initClinicAgenda("cfg", { disabled: !editing });   // en configuracion.js
+  
 
   if (!editing){
     $("btn-cfg-edit").onclick = () => {
@@ -170,6 +172,9 @@ function viewConfiguracion(){
 
     const locSrv = extractLocationAndServicesFromForm(formEl);
 
+    const ag = extractAgendaFromForm(formEl);
+    if (ag.error){ toast(ag.error, true); return; }
+
     const dbPayload = {
       nombre: nombreVal,
       nit_ruc: rucVal,
@@ -193,7 +198,7 @@ function viewConfiguracion(){
       zona_horaria: locSrv.zona_horaria,
       inicio_semana: locSrv.inicio_semana,
       formato_hora: locSrv.formato_hora,
-      horario: (fd.get("horario") || "").trim(),
+      horario: ag.horario,
       moneda: locSrv.moneda,
       impuesto_nombre: (fd.get("impuesto_nombre") || "IVA").trim(),
       impuesto_porcentaje: Number(fd.get("impuesto_porcentaje") || 15),
@@ -228,8 +233,7 @@ function viewConfiguracion(){
       inicio_semana: locSrv.inicio_semana,
       formato_hora: locSrv.formato_hora,
       horario: dbPayload.horario,
-      duracion_cita: Number(fd.get("duracion_cita") || 30),
-      dias_laborales: (fd.get("dias_laborales") || "").trim(),
+      ...ag.config,
       moneda: dbPayload.moneda,
       regimen_fiscal: (fd.get("regimen_fiscal") || "").trim(),
       impuesto_nombre: dbPayload.impuesto_nombre,

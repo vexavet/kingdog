@@ -133,3 +133,50 @@
   .cl-coord-group,.cl-triple-group{flex-direction:column;grid-template-columns:1fr}
   .cl-radius-input,.cl-triple-group input + input{border-left:0!important;border-top:1px solid var(--saas-border)!important;max-width:100%}
 }
+
+/* ================= PESTAÑA AGENDA Y DISPONIBILIDAD =================
+   Agregar al FINAL de css/clinic-form.css
+   (reutiliza .cl-sec-block, .cl-field-row, .cl-ms-*, .vx-switch-*)  */
+
+.cl-sec-heading .cl-sec-sub{grid-column:2;margin:-8px 0 0;font-size:.8rem;color:#64748b}
+
+.ag-table{display:grid;gap:8px}
+.ag-list{display:grid;gap:8px}
+.ag-row{display:grid;gap:10px;align-items:center}
+.ag-row-sched{grid-template-columns:minmax(170px,1.6fr) minmax(110px,1fr) minmax(110px,1fr) 52px}
+.ag-row-rem{grid-template-columns:minmax(230px,2fr) repeat(3,minmax(64px,.6fr)) 52px}
+.ag-head{font:600 .8rem Figtree,sans-serif;color:#334155}
+.ag-head-center{text-align:center}
+
+.ag-del{width:38px;padding:0;justify-self:center;display:inline-grid;place-items:center}
+.ag-add{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;
+  color:var(--saas-sec);border-color:var(--saas-sec);background:#fff}
+.ag-add:hover:not(:disabled){background:#eff6ff;border-color:var(--saas-sec)}
+.ag-add:disabled{opacity:.6;cursor:not-allowed}
+
+.ag-dur{display:flex;gap:8px;align-items:stretch}
+.ag-dur input{flex:1}
+.ag-dur .btn{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+
+.ag-custom{margin-top:10px;padding:12px;border:1px solid var(--saas-border);border-radius:10px;background:#f8fafc;
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:10px 14px}
+.ag-custom[hidden]{display:none}
+.ag-custom label{display:grid;gap:4px;font-size:.8rem;color:#475569;margin:0;font-weight:500}
+
+.ag-rem-period{display:flex;align-items:center;gap:8px}
+.ag-rem-period input{max-width:90px}
+.ag-rem-period select{max-width:130px}
+.ag-antes{color:#64748b;font-size:.84rem}
+.ag-ch{justify-self:center;padding-top:0}
+.ag-ch .vx-switch-text{display:none}
+
+@media (max-width:720px){
+  .cl-sec-heading .cl-sec-sub{grid-column:1;margin-top:0}
+  .ag-head{display:none}
+  .ag-row-sched{grid-template-columns:1fr 1fr 44px}
+  .ag-row-sched .cl-ms-wrap{grid-column:1/-1}
+  .ag-row-rem{grid-template-columns:repeat(3,1fr) 44px}
+  .ag-rem-period{grid-column:1/-1}
+  .ag-ch{flex-direction:column;gap:4px}
+  .ag-ch .vx-switch-text{display:block;font-size:.72rem;font-weight:600;color:#475569}
+}

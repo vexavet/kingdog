@@ -69,6 +69,7 @@ async function syncAllData(){
       servicios_activos: ov.servicios_activos || DEFAULT_VET_SERVICES.join(", "),
       duracion_cita: ov.duracion_cita || 30,
       dias_laborales: ov.dias_laborales || "Lunes a Sábado",
+      ...normalizeAgendaConfig(ov),
       regimen_fiscal: ov.regimen_fiscal || "Régimen General",
       prefijo_factura: ov.prefijo_factura || "FAC-",
       alerta_stock_dias: ov.alerta_stock_dias ?? 30,
@@ -79,6 +80,7 @@ async function syncAllData(){
     state.config = {
       ...state.config,
       ...ov,
+      ...normalizeAgendaConfig(ov),
       id: activeClinicaId(),
       logo_url: getClinicLogoMap()[String(activeClinicaId())] || ""
     };

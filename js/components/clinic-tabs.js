@@ -379,11 +379,7 @@ function renderClinicTabPanelsHTML({ prefix, data, ov, logoUrl, dis = "", includ
 
     <!-- PESTAÑA 3: AGENDA Y DISPONIBILIDAD -->
     <div data-${prefix}-panel="agenda" ${show("agenda")}>
-      <div class="form-grid">
-        <div class="full"><label>Horario General de Atención</label><input name="horario" value="${esc(horarioVal)}" ${dis}></div>
-        <div><label>Días Laborales</label><input name="dias_laborales" value="${esc(diasLabVal)}" ${dis}></div>
-        <div><label>Duración Estándar de Consulta (minutos)</label><input type="number" min="5" max="240" name="duracion_cita" value="${esc(durCitaVal)}" ${dis}></div>
-      </div>
+      ${renderAgendaTabHTML({ prefix, data, ov, dis })}
     </div>
 
     <!-- PESTAÑA 4: PERFIL FISCAL -->
