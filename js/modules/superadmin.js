@@ -155,6 +155,9 @@ function openClinicaModal(id = null){
       impuesto_porcentaje: Number(fd.get("impuesto_porcentaje") || 15),
       metodos_pago: (fd.get("metodos_pago") || "").trim(),
       sedes: (fd.get("sedes") || "").trim(),
+      logo_url: modalClinicLogoDataUrl || null,
+      sedes: (fd.get("sedes") || "").trim(),
+      config_agenda: ag.config,
       logo_url: modalClinicLogoDataUrl || null
     };
 

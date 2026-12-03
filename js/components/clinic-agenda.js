@@ -59,6 +59,12 @@ function normalizeAgendaConfig(ov){
   };
 }
 
+/* Origen de los datos: lo guardado en la base de datos (data.config_agenda)
+   tiene prioridad; lo guardado en el navegador (ov) queda como respaldo. */
+function agendaSource(data, ov){
+  return { ...(ov || {}), ...((data && data.config_agenda) || {}) };
+}
+
 /* ---------- Helpers de texto ---------- */
 /* Convierte ["Lun","Mar","Mié","Vie"] en "Lun - Mié, Vie" (o "Lunes a Miércoles, Viernes") */
 function agDiasTexto(dias, largo = false, sep = " - "){
@@ -150,7 +156,7 @@ function agRecordatorioRowHTML(r, dis){
 
 /* ---------- HTML principal de la pestaña ---------- */
 function renderAgendaTabHTML({ prefix, data, ov, dis = "" }){
-  const cfg = normalizeAgendaConfig(ov);
+  const cfg = normalizeAgendaConfig(agendaSource(data, ov));
 
   /* Usuarios de la clínica que se está editando (sin el Super Admin) */
   const cid = (data === undefined || data === null) ? activeClinicaId() : data.id;
